@@ -1,0 +1,13 @@
+spring:
+  application:
+    name: krikbuzz-live-backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/krikbuzz}
+    username: ${DB_USER:krik}
+    password: ${DB_PASSWORD:krik_local}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true

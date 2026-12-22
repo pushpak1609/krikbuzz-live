@@ -1,0 +1,16 @@
+package com.krikbuzz.live;
+
+import java.util.TimeZone;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class KrikbuzzLiveApplication {
+
+    public static void main(String[] args) {
+        // Use UTC so JDBC does not send legacy OS timezone aliases (e.g. Asia/Calcutta) rejected by Postgres 17.
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+        SpringApplication.run(KrikbuzzLiveApplication.class, args);
+    }
+}
