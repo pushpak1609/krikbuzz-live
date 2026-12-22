@@ -5,6 +5,7 @@ import {
   type HealthResponse,
   type SimulateResponse,
 } from '../types/auth';
+import type { BallsResponse, MatchesResponse } from '../types/match';
 
 async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, {
@@ -40,6 +41,16 @@ async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T
 
 export function checkHealth(): Promise<HealthResponse> {
   return requestJson<HealthResponse>('/api/health');
+}
+
+export function fetchMatches(): Promise<MatchesResponse> {
+  return requestJson<MatchesResponse>('/api/matches');
+}
+
+export function fetchBallsSince(matchId: string, since: number): Promise<BallsResponse> {
+  return requestJson<BallsResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/balls?since=${encodeURIComponent(String(since))}`,
+  );
 }
 
 export function signup(payload: {

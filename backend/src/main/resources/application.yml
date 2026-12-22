@@ -21,3 +21,8 @@ app:
     admin-email: ${ADMIN_EMAIL}
     admin-password: ${ADMIN_PASSWORD}
     admin-name: ${ADMIN_NAME:Admin}
+  simulator:
+    enabled: ${SIMULATOR_ENABLED:true}
+    match-id: ${SIMULATOR_MATCH_ID:demo}
+    interval-ms: ${SIMULATOR_INTERVAL_MS:2500}
+    retain-cycles: ${SIMULATOR_RETAIN_CYCLES:5}

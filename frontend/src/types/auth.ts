@@ -1,3 +1,5 @@
+import type { BallEvent } from './match';
+
 export type Role = 'FAN' | 'ADMIN';
 
 export interface AuthUser {
@@ -20,6 +22,7 @@ export interface SimulateResponse {
   status: string;
   matchId: string;
   message: string;
+  ball?: BallEvent;
 }
 
 export interface ApiErrorBody {

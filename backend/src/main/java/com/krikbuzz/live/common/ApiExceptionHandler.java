@@ -3,6 +3,7 @@ package com.krikbuzz.live.common;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.krikbuzz.live.auth.EmailAlreadyExistsException;
 import com.krikbuzz.live.auth.InvalidCredentialsException;
+import com.krikbuzz.live.match.MatchNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -12,6 +13,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -47,6 +49,24 @@ public class ApiExceptionHandler {
     public ResponseEntity<ApiError> handleInvalidCredentials(InvalidCredentialsException ex) {
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                 .body(new ApiError("invalid_credentials", ex.getMessage(), null));
+    }
+
+    @ExceptionHandler(MatchNotFoundException.class)
+    public ResponseEntity<ApiError> handleMatchNotFound(MatchNotFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(new ApiError("not_found", ex.getMessage(), null));
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<ApiError> handleIllegalArgument(IllegalArgumentException ex) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(new ApiError("bad_request", ex.getMessage(), null));
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiError> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(new ApiError("bad_request", "Invalid parameter: " + ex.getName(), null));
     }
 
     @ExceptionHandler(Exception.class)

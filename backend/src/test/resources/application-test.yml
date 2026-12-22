@@ -20,3 +20,8 @@ app:
     admin-email: admin@test.krikbuzz.live
     admin-password: TestAdminPassword123!
     admin-name: Test Admin
+  simulator:
+    enabled: false
+    match-id: demo
+    interval-ms: 2500
+    retain-cycles: 2

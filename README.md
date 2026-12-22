@@ -43,19 +43,25 @@ cd backend
 .\mvnw.cmd spring-boot:run
 ```
 
-The backend runs on `http://localhost:8080`, runs Flyway migration `V1__init.sql` automatically, validates Hibernate mappings (`ddl-auto: validate`), seeds the initial `ADMIN` account if missing, and exposes:
+The backend runs on `http://localhost:8080`, runs Flyway migrations (`V1__init.sql`, `V2__ball_simulator.sql`) automatically, validates Hibernate mappings (`ddl-auto: validate`), seeds the initial `ADMIN` account and `demo` match if missing, starts the looping ball simulator for `demo` (one delivery every 2.5 seconds), and exposes:
 
 - `GET /api/health` → `{"status":"ok"}` (public)
+- `GET /api/matches` → matches with server-computed scoreboards (public)
+- `GET /api/matches/{id}/balls?since=<seq>` → `{"balls":[...]}` ordered by `seq` (public)
 - `POST /api/auth/signup` → creates a `FAN` account and returns `{token, user}` (public)
 - `POST /api/auth/login` → verifies credentials and returns `{token, user}` (public)
-- `POST /api/matches/{id}/simulate` → placeholder endpoint (`ADMIN` Bearer JWT required)
+- `POST /api/matches/{id}/simulate` → simulates one delivery (`ADMIN` Bearer JWT required)
 
-Database and security settings can be overridden via environment variables (or `.env`):
+Database, security, and simulator settings can be overridden via environment variables (or `.env`):
 - `DB_URL` (default: `jdbc:postgresql://localhost:5433/krikbuzz`)
 - `DB_USER` (default: `krik`)
 - `DB_PASSWORD` (default: `krik_local`)
 - `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`
 - `JWT_SECRET`, `JWT_EXPIRATION_SECONDS`
+- `SIMULATOR_ENABLED` (default: `true`)
+- `SIMULATOR_MATCH_ID` (default: `demo`)
+- `SIMULATOR_INTERVAL_MS` (default: `2500`)
+- `SIMULATOR_RETAIN_CYCLES` (default: `5`)
 
 ### 4. Start the Frontend
 
