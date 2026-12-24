@@ -74,3 +74,10 @@ export interface BallEvent {
 export interface BallsResponse {
   balls: BallEvent[];
 }
+
+export interface WsBallMessage extends BallEvent {
+  type: 'ball';
+  matchId: string;
+}
+
+export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';

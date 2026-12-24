@@ -1,13 +1,58 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchBallsSince, fetchMatches, simulateMatch } from '../api/client';
+import { fetchMatches, simulateMatch } from '../api/client';
 import { ApiError, type AuthResponse } from '../types/auth';
-import type { BallEvent, MatchStatus, MatchSummary } from '../types/match';
+import type {
+  BallEvent,
+  ConnectionStatus,
+  MatchStatus,
+  MatchSummary,
+  WsBallMessage,
+} from '../types/match';
 
-const POLL_INTERVAL_MS = 2500;
 const MAX_DISPLAY_BALLS = 200;
+const BASE_BACKOFF_MS = 1000;
+const MAX_BACKOFF_MS = 15000;
+const SCOREBOARD_REFRESH_DEBOUNCE_MS = 150;
 
 interface MatchCenterProps {
   auth: AuthResponse | null;
+}
+
+function buildWebSocketUrl(matchId: string, since: number): string {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${encodeURIComponent(String(since))}`;
+}
+
+function connectionBadge(
+  status: ConnectionStatus,
+  retryDelaySec: number | null,
+): { label: string; dotClass: string; badgeClass: string } {
+  switch (status) {
+    case 'connected':
+      return {
+        label: 'Live',
+        dotClass: 'bg-emerald-400',
+        badgeClass: 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30',
+      };
+    case 'reconnecting':
+      return {
+        label: retryDelaySec ? `Reconnecting in ${retryDelaySec}s…` : 'Reconnecting…',
+        dotClass: 'bg-amber-400 animate-pulse',
+        badgeClass: 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30',
+      };
+    case 'connecting':
+      return {
+        label: 'Connecting…',
+        dotClass: 'bg-sky-400 animate-pulse',
+        badgeClass: 'bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30',
+      };
+    default:
+      return {
+        label: 'Disconnected',
+        dotClass: 'bg-rose-400',
+        badgeClass: 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30',
+      };
+  }
 }
 
 function formatRunRate(value: number): string {
@@ -111,92 +156,252 @@ export function MatchCenter({ auth }: MatchCenterProps) {
   const [balls, setBalls] = useState<BallEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
+  const [retryDelaySec, setRetryDelaySec] = useState<number | null>(null);
+  const [lastSeq, setLastSeq] = useState(0);
   const [simulating, setSimulating] = useState(false);
   const [simMessage, setSimMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
+  const matchIdRef = useRef<string | null>(null);
   const lastSeqRef = useRef(0);
-  const inFlightRef = useRef(false);
-  const mountedRef = useRef(true);
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const scoreboardTimerRef = useRef<number | null>(null);
+  const retryAttemptRef = useRef(0);
+  const disposedRef = useRef(false);
 
-  const poll = useCallback(async (isInitial = false) => {
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
 
+  const clearScoreboardTimer = useCallback(() => {
+    if (scoreboardTimerRef.current !== null) {
+      window.clearTimeout(scoreboardTimerRef.current);
+      scoreboardTimerRef.current = null;
+    }
+  }, []);
+
+  const refreshMatchSummary = useCallback(async (preferredId?: string | null) => {
     try {
       const matchesRes = await fetchMatches();
-      if (!mountedRef.current) return;
+      if (disposedRef.current) return null;
 
-      const selected = matchesRes.matches.find((m) => m.id === 'demo') ?? matchesRes.matches[0] ?? null;
+      const selected =
+        (preferredId ? matchesRes.matches.find((m) => m.id === preferredId) : null) ??
+        matchesRes.matches.find((m) => m.id === 'demo') ??
+        matchesRes.matches[0] ??
+        null;
+
       if (!selected) {
+        matchIdRef.current = null;
         setMatch(null);
         setBalls([]);
         lastSeqRef.current = 0;
+        setLastSeq(0);
         setError(null);
         setLoading(false);
-        return;
+        return null;
       }
 
-      // If the database was reset and server seq fell behind client seq, reload from 0.
+      // If the database was reset and server seq fell behind client seq, reset to 0.
       if (selected.lastSeq < lastSeqRef.current) {
         lastSeqRef.current = 0;
+        setLastSeq(0);
         setBalls([]);
       }
 
-      const ballsRes = await fetchBallsSince(selected.id, lastSeqRef.current);
-      if (!mountedRef.current) return;
-
+      matchIdRef.current = selected.id;
       setMatch(selected);
-      if (ballsRes.balls.length > 0) {
-        const newestSeq = ballsRes.balls[ballsRes.balls.length - 1].seq;
-        lastSeqRef.current = Math.max(lastSeqRef.current, newestSeq);
-
-        setBalls((prev) => {
-          const seen = new Set(prev.map((b) => b.seq));
-          const merged = [...prev];
-          for (const incoming of ballsRes.balls) {
-            if (!seen.has(incoming.seq)) {
-              merged.push(incoming);
-            }
-          }
-          merged.sort((a, b) => b.seq - a.seq);
-          return merged.slice(0, MAX_DISPLAY_BALLS);
-        });
-      }
-
       setError(null);
-      if (isInitial) {
-        setLoading(false);
-      } else {
-        setLoading(false);
-      }
+      setLoading(false);
+      return selected;
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (disposedRef.current) return null;
       const message =
         err instanceof Error ? err.message : 'Unable to load match data from the server.';
       setError(message);
       setLoading(false);
-    } finally {
-      inFlightRef.current = false;
+      return null;
     }
   }, []);
 
+  const scheduleScoreboardRefresh = useCallback(() => {
+    if (scoreboardTimerRef.current !== null) return;
+    scoreboardTimerRef.current = window.setTimeout(() => {
+      scoreboardTimerRef.current = null;
+      void refreshMatchSummary(matchIdRef.current);
+    }, SCOREBOARD_REFRESH_DEBOUNCE_MS);
+  }, [refreshMatchSummary]);
+
+  const connectWebSocketRef = useRef<(matchId: string) => void>(() => {});
+
+  const scheduleReconnect = useCallback(
+    (matchId: string) => {
+      if (disposedRef.current) return;
+      clearReconnectTimer();
+
+      const attempt = retryAttemptRef.current;
+      retryAttemptRef.current = attempt + 1;
+      const exponential = Math.min(BASE_BACKOFF_MS * Math.pow(2, attempt), MAX_BACKOFF_MS);
+      const jitter = Math.floor(Math.random() * 300);
+      const delayMs = exponential + jitter;
+
+      setConnectionStatus('reconnecting');
+      setRetryDelaySec(Math.max(1, Math.round(delayMs / 1000)));
+
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (disposedRef.current) return;
+        void (async () => {
+          const updated = await refreshMatchSummary(matchId);
+          if (disposedRef.current) return;
+          if (!updated) {
+            scheduleReconnect(matchId);
+            return;
+          }
+          connectWebSocketRef.current(updated.id);
+        })();
+      }, delayMs);
+    },
+    [clearReconnectTimer, refreshMatchSummary],
+  );
+
+  const connectWebSocket = useCallback(
+    (matchId: string) => {
+      if (disposedRef.current) return;
+      clearReconnectTimer();
+
+      if (wsRef.current) {
+        const previous = wsRef.current;
+        wsRef.current = null;
+        previous.onopen = null;
+        previous.onmessage = null;
+        previous.onerror = null;
+        previous.onclose = null;
+        previous.close();
+      }
+
+      setConnectionStatus(retryAttemptRef.current > 0 ? 'reconnecting' : 'connecting');
+
+      const url = buildWebSocketUrl(matchId, lastSeqRef.current);
+      const ws = new WebSocket(url);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (disposedRef.current || wsRef.current !== ws) {
+          ws.close();
+          return;
+        }
+        retryAttemptRef.current = 0;
+        setRetryDelaySec(null);
+        setConnectionStatus('connected');
+        setError(null);
+      };
+
+      ws.onmessage = (event) => {
+        if (disposedRef.current || wsRef.current !== ws) return;
+        let parsed: WsBallMessage;
+        try {
+          parsed = JSON.parse(String(event.data)) as WsBallMessage;
+        } catch {
+          return;
+        }
+
+        if (parsed?.type !== 'ball' || !Number.isInteger(parsed.seq)) {
+          return;
+        }
+
+        if (parsed.seq <= lastSeqRef.current) {
+          return;
+        }
+
+        lastSeqRef.current = parsed.seq;
+        setLastSeq(parsed.seq);
+        setBalls((prev) => {
+          if (prev.some((b) => b.seq === parsed.seq)) {
+            return prev;
+          }
+          const next = [parsed, ...prev];
+          next.sort((a, b) => b.seq - a.seq);
+          return next.slice(0, MAX_DISPLAY_BALLS);
+        });
+
+        scheduleScoreboardRefresh();
+      };
+
+      ws.onerror = () => {
+        if (disposedRef.current || wsRef.current !== ws) return;
+        setError('Live stream connection interrupted.');
+      };
+
+      ws.onclose = () => {
+        if (disposedRef.current || wsRef.current !== ws) return;
+        wsRef.current = null;
+        scheduleReconnect(matchId);
+      };
+    },
+    [clearReconnectTimer, scheduleReconnect, scheduleScoreboardRefresh],
+  );
+
   useEffect(() => {
-    mountedRef.current = true;
-    void poll(true);
-    const id = window.setInterval(() => {
-      void poll(false);
-    }, POLL_INTERVAL_MS);
+    connectWebSocketRef.current = connectWebSocket;
+  }, [connectWebSocket]);
 
-    return () => {
-      mountedRef.current = false;
-      window.clearInterval(id);
-    };
-  }, [poll]);
-
-  async function handleRetry() {
+  const bootstrap = useCallback(async () => {
     setError(null);
     setLoading(true);
-    await poll(true);
+    setConnectionStatus('connecting');
+    retryAttemptRef.current = 0;
+    setRetryDelaySec(null);
+
+    const selected = await refreshMatchSummary(matchIdRef.current);
+    if (disposedRef.current) return;
+    if (!selected) {
+      setConnectionStatus('disconnected');
+      return;
+    }
+    connectWebSocket(selected.id);
+  }, [connectWebSocket, refreshMatchSummary]);
+
+  useEffect(() => {
+    disposedRef.current = false;
+    void bootstrap();
+
+    return () => {
+      disposedRef.current = true;
+      clearReconnectTimer();
+      clearScoreboardTimer();
+      if (wsRef.current) {
+        const current = wsRef.current;
+        wsRef.current = null;
+        current.onopen = null;
+        current.onmessage = null;
+        current.onerror = null;
+        current.onclose = null;
+        current.close();
+      }
+    };
+  }, [bootstrap, clearReconnectTimer, clearScoreboardTimer]);
+
+  function handleReconnectNow() {
+    retryAttemptRef.current = 0;
+    setRetryDelaySec(null);
+    if (matchIdRef.current) {
+      void (async () => {
+        const updated = await refreshMatchSummary(matchIdRef.current);
+        if (disposedRef.current) return;
+        if (updated) {
+          connectWebSocket(updated.id);
+        } else {
+          setConnectionStatus('disconnected');
+        }
+      })();
+    } else {
+      void bootstrap();
+    }
   }
 
   async function handleAdminSimulate() {
@@ -206,7 +411,6 @@ export function MatchCenter({ auth }: MatchCenterProps) {
     try {
       const res = await simulateMatch(match.id, auth.token);
       setSimMessage({ kind: 'ok', text: res.message });
-      await poll(false);
     } catch (err) {
       if (err instanceof ApiError) {
         setSimMessage({ kind: 'error', text: `${err.status}: ${err.message}` });
@@ -268,7 +472,7 @@ export function MatchCenter({ auth }: MatchCenterProps) {
         <p className="mt-2 text-sm text-rose-300/90">{error}</p>
         <button
           type="button"
-          onClick={() => void handleRetry()}
+          onClick={handleReconnectNow}
           className="mt-5 inline-flex items-center justify-center rounded-xl bg-rose-500 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-400"
         >
           Retry
@@ -290,6 +494,7 @@ export function MatchCenter({ auth }: MatchCenterProps) {
 
   const sb = match.scoreboard;
   const badge = statusBadge(sb.status);
+  const connBadge = connectionBadge(connectionStatus, retryDelaySec);
 
   return (
     <div className="space-y-4">
@@ -301,10 +506,10 @@ export function MatchCenter({ auth }: MatchCenterProps) {
           <span>Connection issue: {error}</span>
           <button
             type="button"
-            onClick={() => void poll(false)}
+            onClick={handleReconnectNow}
             className="rounded-lg bg-rose-500/20 px-3 py-1 text-xs font-semibold text-rose-100 ring-1 ring-rose-400/40 hover:bg-rose-500/30"
           >
-            Retry
+            Reconnect
           </button>
         </div>
       )}
@@ -483,10 +688,19 @@ export function MatchCenter({ auth }: MatchCenterProps) {
         aria-label="Ball-by-ball feed"
         className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4 shadow-xl sm:p-6"
       >
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-white sm:text-lg">Ball-by-ball</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-bold text-white sm:text-lg">Ball-by-ball</h2>
+            <span
+              aria-live="polite"
+              className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${connBadge.badgeClass}`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${connBadge.dotClass}`} aria-hidden="true" />
+              {connBadge.label}
+            </span>
+          </div>
           <span className="text-xs text-slate-400 tabular-nums">
-            {balls.length > 0 ? `Showing ${balls.length} · Polling 2.5s` : 'Polling 2.5s'}
+            {balls.length > 0 ? `${balls.length} balls · Last seq #${lastSeq}` : `Last seq #${lastSeq}`}
           </span>
         </div>
 

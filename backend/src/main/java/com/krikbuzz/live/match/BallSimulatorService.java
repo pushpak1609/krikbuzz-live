@@ -1,9 +1,12 @@
 package com.krikbuzz.live.match;
 
 import com.krikbuzz.live.match.MatchDtos.BallResponse;
+import com.krikbuzz.live.ws.BallWebSocketHub;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
@@ -18,6 +21,7 @@ public class BallSimulatorService {
     private final BallRepository ballRepository;
     private final AppSimulatorProperties properties;
     private final TransactionTemplate transactionTemplate;
+    private final BallWebSocketHub webSocketHub;
     private final DeliveryGenerator deliveryGenerator = new DeliveryGenerator();
     private final ConcurrentHashMap<String, Object> matchLocks = new ConcurrentHashMap<>();
 
@@ -25,12 +29,14 @@ public class BallSimulatorService {
             MatchRepository matchRepository,
             BallRepository ballRepository,
             AppSimulatorProperties properties,
-            TransactionTemplate transactionTemplate
+            TransactionTemplate transactionTemplate,
+            BallWebSocketHub webSocketHub
     ) {
         this.matchRepository = matchRepository;
         this.ballRepository = ballRepository;
         this.properties = properties;
         this.transactionTemplate = transactionTemplate;
+        this.webSocketHub = webSocketHub;
     }
 
     /**
@@ -103,7 +109,22 @@ public class BallSimulatorService {
         match.setLastSeq(nextSeq);
         matchRepository.save(match);
 
-        return BallResponse.from(saved);
+        BallResponse response = BallResponse.from(saved);
+        publishAfterCommit(matchId, response);
+        return response;
+    }
+
+    private void publishAfterCommit(String matchId, BallResponse ball) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    webSocketHub.publishBall(matchId, ball);
+                }
+            });
+        } else {
+            webSocketHub.publishBall(matchId, ball);
+        }
     }
 
     static int minCycleToKeep(int currentCycle, int retainCycles) {

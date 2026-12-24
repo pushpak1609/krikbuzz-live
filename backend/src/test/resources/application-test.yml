@@ -25,3 +25,10 @@ app:
     match-id: demo
     interval-ms: 2500
     retain-cycles: 2
+  websocket:
+    allowed-origin-patterns: "*"
+    send-time-limit-ms: 2000
+    buffer-size-limit-bytes: 524288
+    max-queue-messages: 2048
+    max-queue-bytes: 2097152
+    max-pending-live-messages: 512

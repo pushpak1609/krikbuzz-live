@@ -10,8 +10,8 @@ Tracks project requirements, API contract, completed work, and next steps.
 | M2 | Auth & Security | Signup (`FAN`), login, BCrypt hashing, HS256 JWT, seeded `ADMIN`, role-guarded `POST /api/matches/{id}/simulate` | Done | Verified by `AuthIntegrationTest` |
 | M3 | Simulator | Looping T20 ball simulator for `demo` (1 ball / 2.5s, 2×20 overs, infinite cycles, survives server restart) | Done | State reconstructed from DB cycle balls; `matches.last_seq` persists monotonically |
 | M4 | Cricket Rules & Scoreboard | Wides/no-balls not legal balls, byes/leg-byes, strike rotation, run-outs, 10 wickets / chased target end innings, server-computed scoreboard | Done | Pure `CricketMatchEngine` + unit tests |
-| M5 | Match API & Feed UI | Public `GET /api/matches` and `GET /api/matches/{id}/balls?since=<seq>`, mobile-first scoreboard & polling feed (loading/empty/error states) | Done | Polling every 2.5s using incremental `since=<seq>` |
-| M6 | Live Transport | WebSocket push for deliveries (replacing polling, with `since` catch-up on reconnect) | Next | Not implemented yet |
+| M5 | Match API & Feed UI | Public `GET /api/matches` and `GET /api/matches/{id}/balls?since=<seq>`, mobile-first scoreboard & live feed (loading/empty/error states) | Done | Upgraded from polling to WebSocket push with event-driven scoreboard refresh |
+| M6 | Live Transport | WebSocket push for deliveries (`/ws?matchId=<id>&since=<seq>`, post-commit broadcast, gap/duplicate-free replay handoff, per-session limits, frontend reconnect with backoff) | Done | Verified by `BallWebSocketIntegrationTest`, `BallWebSocketHubTest`, and 50-client load test (`0` missed, `0` duplicates) |
 | M7 | Predictions | Over-by-over user predictions, lock rules, scoring, leaderboard | Next | DB table `predictions` ready in `V1__init.sql` |
 | G1 | Live Chat | Match chat messages persisted & broadcast to connected users | Next | DB table `chat_messages` ready in `V1__init.sql` |
 | G2 | Ops & Capacity | Keep only recent cycles so a 500 MB database never fills up; health check; env-based config | In Progress | Cycle pruning implemented (`SIMULATOR_RETAIN_CYCLES`, default `5`); deployment pending |
@@ -121,6 +121,41 @@ Returns **all** deliveries for match `{id}` with `seq > since`, ordered by `seq 
 
 - Errors: `400 bad_request` (negative or non-numeric `since`), `404 not_found` (unknown match id)
 
+#### `WS /ws?matchId=<id>&since=<seq>`
+Public Spring native WebSocket stream for live and replayed deliveries.
+
+- Query params: `matchId` (required, must exist), `since` (optional integer, default `0`, must be `>= 0`)
+- Handshake errors: `400` (missing `matchId` or invalid/negative `since`), `404` (unknown `matchId`)
+- Message format (one JSON text frame per committed ball):
+
+```json
+{
+  "type": "ball",
+  "matchId": "demo",
+  "seq": 42,
+  "cycle": 1,
+  "innings": 1,
+  "over": 6,
+  "ballInOver": 2,
+  "overDisplay": "6.2",
+  "batter": "Aarav Mehta",
+  "nonStriker": "Dev Patel",
+  "bowler": "Varun Iyer",
+  "runs": 4,
+  "extras": 0,
+  "extraType": null,
+  "isLegal": true,
+  "isWicket": false,
+  "wicketType": null,
+  "dismissedPlayer": null,
+  "commentary": "FOUR! ...",
+  "createdAt": "2026-12-24T15:48:30Z"
+}
+```
+
+- Guarantees: emitted only after database commit (`TransactionSynchronization.afterCommit`); reconnects replay all balls with `seq > since` in order before live balls with zero gaps or duplicates even if balls are bowled during replay.
+- Slow/dead client protection: per-session bounded queues (`WS_MAX_QUEUE_MESSAGES`, `WS_MAX_QUEUE_BYTES`, `WS_MAX_PENDING_LIVE_MESSAGES`), transport limits (`WS_SEND_TIME_LIMIT_MS`, `WS_BUFFER_SIZE_LIMIT_BYTES`), virtual-thread per-session drains, raw-session close on stall/overflow, and immediate cleanup on close/error.
+
 ### Admin-Only Endpoints
 
 #### `POST /api/matches/{id}/simulate`
@@ -142,11 +177,21 @@ Requires `Authorization: Bearer <ADMIN_JWT>`. Manually triggers and saves one si
    - Added public `GET /api/matches` and `GET /api/matches/{id}/balls?since=<seq>`; kept `POST /api/matches/{id}/simulate` ADMIN-only and wired it to advance one delivery.
    - Built mobile-first scoreboard and polling ball-by-ball feed (`MatchCenter.tsx`) with loading, empty, and error states, plus optional sign-in modal and admin simulate control.
    - Added unit tests (`CricketMatchEngineTest`) and integration tests (`MatchApiAndSimulatorIntegrationTest`).
+4. **Live WebSocket Transport (Step 9)** —
+   - Added `spring-boot-starter-websocket` and permitted public `GET /ws` in `SecurityConfig`.
+   - Built `BallWebSocketHandshakeInterceptor`, `BallWebSocketHandler`, `BallWebSocketConfig`, `AppWebSocketProperties`, and `BallWebSocketHub` on `/ws?matchId=<id>&since=<seq>`.
+   - Broadcasts `"type":"ball"` JSON messages (with integer `seq`) strictly after DB commit via `TransactionSynchronization.afterCommit()` while holding the per-match simulator lock for strict publish ordering.
+   - Implemented race-free replay-to-live handoff: register in `REPLAYING` mode → query missed balls (`seq > since`) → atomically enqueue replay + sorted buffered live balls with `seq > lastEnqueuedSeq` → switch to `LIVE`.
+   - Isolated slow/dead clients using virtual-thread per-session drains, `ConcurrentWebSocketSessionDecorator`, per-session queue/byte/time limits, and direct raw-session closing + map cleanup on stall/overflow/disconnect.
+   - Replaced frontend polling in `MatchCenter.tsx` with WebSocket streaming, `lastSeq` tracking across reconnects, exponential backoff with jitter, connection status badge (`Live`, `Connecting…`, `Reconnecting…`, `Disconnected` + manual reconnect), debounced scoreboard refresh on incoming balls, and Vite `/ws` proxy (`ws: true`).
+   - Added `BallWebSocketIntegrationTest` (ordering, replay, deterministic race during replay, rollback never broadcasts, handshake validation, session cleanup) and `BallWebSocketHubTest` (slow/failing client isolation and queue overflow eviction). All 25 backend tests pass.
+   - Added zero-dependency 50-client load test script `scripts/ws-load-test.mjs` and verified locally:
+     - Backend (`ws://localhost:8080/ws`, 50 clients, 10 reconnecting mid-run, 16s): `50/50` connected, `300` msgs (`223..228`), `0` missed, `0` duplicates, `0` out-of-order, delay `min=20.0ms avg=29.2ms p50=24.0ms p95=55.0ms max=55.0ms`, fan-out spread `avg=2.5ms max=4.0ms`.
+     - Vite proxy (`ws://localhost:5173/ws`, 5 clients, 2 reconnecting mid-run, 8s): `5/5` connected, `15` msgs (`230..232`), `0` missed, `0` duplicates, `0` out-of-order, delay `min=17.0ms avg=18.1ms max=19.0ms`.
 
 ## Next Steps
 
-1. WebSocket live push for balls (keep `since` catch-up API for reconnects).
-2. Over predictions (`POST/GET /api/matches/{id}/predictions`), automatic scoring at over end, and leaderboard.
-3. Live match chat (`chat_messages` API + UI + moderation/rate limits).
-4. Optional AI commentary / match insights.
-5. Production deployment & end-to-end smoke checks on PostgreSQL 17.
+1. Over predictions (`POST/GET /api/matches/{id}/predictions`), automatic scoring at over end, and leaderboard.
+2. Live match chat (`chat_messages` API + UI + moderation/rate limits).
+3. Optional AI commentary / match insights.
+4. Production deployment & end-to-end smoke checks on PostgreSQL 17.

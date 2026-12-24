@@ -115,4 +115,52 @@ public final class MatchDtos {
             BallResponse ball
     ) {
     }
+
+    public record BallWsMessage(
+            String type,
+            String matchId,
+            int seq,
+            int cycle,
+            int innings,
+            int over,
+            int ballInOver,
+            String overDisplay,
+            String batter,
+            String nonStriker,
+            String bowler,
+            int runs,
+            int extras,
+            String extraType,
+            boolean isLegal,
+            boolean isWicket,
+            String wicketType,
+            String dismissedPlayer,
+            String commentary,
+            Instant createdAt
+    ) {
+        public static BallWsMessage from(String matchId, BallResponse ball) {
+            return new BallWsMessage(
+                    "ball",
+                    matchId,
+                    ball.seq(),
+                    ball.cycle(),
+                    ball.innings(),
+                    ball.over(),
+                    ball.ballInOver(),
+                    ball.overDisplay(),
+                    ball.batter(),
+                    ball.nonStriker(),
+                    ball.bowler(),
+                    ball.runs(),
+                    ball.extras(),
+                    ball.extraType(),
+                    ball.isLegal(),
+                    ball.isWicket(),
+                    ball.wicketType(),
+                    ball.dismissedPlayer(),
+                    ball.commentary(),
+                    ball.createdAt()
+            );
+        }
+    }
 }
