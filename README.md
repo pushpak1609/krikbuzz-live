@@ -51,11 +51,15 @@ The backend runs on `http://localhost:8080`, runs Flyway migrations (`V1__init.s
 - `GET /api/matches` → matches with server-computed scoreboards (public)
 - `GET /api/matches/{id}/balls?since=<seq>` → `{"balls":[...]}` ordered by `seq` (public)
 - `GET /api/matches/{id}/leaderboard` → live prediction leaderboard (public; optional `?cycle=<n>`)
+- `GET /api/matches/{id}/chat?limit=<n>` → recent fan chat history, oldest-first (public; default `50`, max `100`)
 - `POST /api/auth/signup` → creates a `FAN` account and returns `{token, user}` (public)
 - `POST /api/auth/login` → verifies credentials and returns `{token, user}` (public)
 - `POST /api/matches/{id}/predictions` → submits an over prediction `{innings, over, bucket}` (login required; `over` is 0-based)
 - `GET /api/matches/{id}/predictions` → lists the logged-in user's predictions for the current cycle (login required; optional `?allCycles=true`)
+- `POST /api/matches/{id}/chat` → posts a fan chat message `{text}` (login required; rate-limited to `5` per `10s` per user; AI-moderated for English/Hindi/Hinglish)
 - `POST /api/matches/{id}/simulate` → simulates one delivery (`ADMIN` Bearer JWT required)
+- `WS /ws?matchId=<id>&since=<seq>` → live & replayed ball deliveries (public)
+- `WS /ws/chat?matchId=<id>` → live fan chat messages (public, separate from `/ws`)
 
 ### Prediction Rules & Scoring
 
@@ -84,6 +88,10 @@ Database, security, server, and simulator settings can be overridden via environ
 - `SIMULATOR_MATCH_ID` (default: `demo`)
 - `SIMULATOR_INTERVAL_MS` (default: `2500`)
 - `SIMULATOR_RETAIN_CYCLES` (default: `5`)
+- `GEMINI_API_KEY` (optional; enables Gemini AI moderation for English, Hindi, and Hinglish fan chat; falls back to the local blocklist when unset, timed out, or quota-limited)
+- `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`)
+- `GEMINI_TIMEOUT_MS` (default: `2500`)
+- `CHAT_RATE_LIMIT_MAX_MESSAGES` (default: `5`), `CHAT_RATE_LIMIT_WINDOW_SECONDS` (default: `10`)
 
 ### 4. Start the Frontend
 

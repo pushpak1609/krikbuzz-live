@@ -13,7 +13,7 @@ Tracks project requirements, API contract, completed work, and next steps.
 | M5 | Match API & Feed UI | Public `GET /api/matches` and `GET /api/matches/{id}/balls?since=<seq>`, mobile-first scoreboard & live feed (loading/empty/error states) | Done | Upgraded from polling to WebSocket push with event-driven scoreboard refresh |
 | M6 | Live Transport | WebSocket push for deliveries (`/ws?matchId=<id>&since=<seq>`, post-commit broadcast, gap/duplicate-free replay handoff, per-session limits, frontend reconnect with backoff) | Done | Verified by `BallWebSocketIntegrationTest`, `BallWebSocketHubTest`, and 50-client load test (`0` missed, `0` duplicates) |
 | M7 | Predictions | Over-by-over user predictions, lock rules, scoring, leaderboard | Done | Atomic locking via `MatchLockRegistry` + `FOR UPDATE`, async scoring off ball broadcast, live leaderboard UI, verified by `PredictionBucketTest` & `PredictionIntegrationTest` |
-| G1 | Live Chat | Match chat messages persisted & broadcast to connected users | Next | DB table `chat_messages` ready in `V1__init.sql` |
+| G1 | Live Chat | Match chat messages persisted & broadcast to connected users | Done | Rate-limited (5/10s atomic), Gemini AI moderation (English/Hindi/Hinglish) with local blocklist fallback, separate `/ws/chat`, mobile UI, verified by 16 new chat tests (`54/54` backend tests pass) |
 | G2 | Ops & Capacity | Keep only recent cycles so a 500 MB database never fills up; health check; env-based config | In Progress | Cycle pruning implemented (`SIMULATOR_RETAIN_CYCLES`, default `5`); Docker + Render/Supabase prep done |
 | Bonus | AI Features | AI-generated commentary / insights / win-probability assistant | Next | Not implemented yet |
 
@@ -158,6 +158,20 @@ Public Spring native WebSocket stream for live and replayed deliveries.
 - Guarantees: emitted only after database commit (`TransactionSynchronization.afterCommit`); reconnects replay all balls with `seq > since` in order before live balls with zero gaps or duplicates even if balls are bowled during replay.
 - Slow/dead client protection: per-session bounded queues (`WS_MAX_QUEUE_MESSAGES`, `WS_MAX_QUEUE_BYTES`, `WS_MAX_PENDING_LIVE_MESSAGES`), transport limits (`WS_SEND_TIME_LIMIT_MS`, `WS_BUFFER_SIZE_LIMIT_BYTES`), virtual-thread per-session drains, raw-session close on stall/overflow, and immediate cleanup on close/error.
 
+#### `GET /api/matches/{id}/chat?limit=<n>`
+Public recent fan chat history for match `{id}`, returned oldest-first (`created_at ASC, id ASC`).
+
+- Query param: `limit` (optional integer, default `50`, min `1`, max `100`)
+- Response (`200 OK`): `{ "matchId": "demo", "messages": [{ "id": 1, "matchId": "demo", "userId": 2, "senderName": "Bob", "text": "What a six!", "createdAt": "..." }] }` (emails are never exposed)
+- Errors: `400 bad_request`, `404 not_found`
+
+#### `WS /ws/chat?matchId=<id>`
+Separate public WebSocket stream for live fan chat messages (completely isolated from `/ws`).
+
+- Query param: `matchId` (required, must exist; `400` if missing, `404` if unknown)
+- Message format: `{ "type": "chat", "id": 1, "matchId": "demo", "userId": 2, "senderName": "Bob", "text": "What a six!", "createdAt": "..." }`
+- Broadcast only after database commit (`TransactionSynchronization.afterCommit()`); rejected/abusive messages are never stored or broadcast.
+
 #### `GET /api/matches/{id}/leaderboard?cycle=<n>`
 Public live prediction leaderboard for match `{id}` (all cycles by default, or filtered to `?cycle=<n>`).
 
@@ -166,6 +180,15 @@ Public live prediction leaderboard for match `{id}` (all cycles by default, or f
 - Errors: `400 bad_request` (invalid `cycle`), `404 not_found` (unknown match id)
 
 ### Authenticated Endpoints (FAN or ADMIN)
+
+#### `POST /api/matches/{id}/chat`
+Requires `Authorization: Bearer <JWT>`. Posts a fan chat message after rate limiting and content moderation.
+
+- Request: `{ "text": "string (1-500 chars)" }`
+- Response (`201 Created`): `{ "id": 1, "matchId": "demo", "userId": 2, "senderName": "Bob", "text": "What a six!", "createdAt": "..." }`
+- Rate limit: `5` messages per `10` seconds per user (atomic sliding window via `ConcurrentHashMap.compute`; checked before calling AI moderation). Exceeding returns `429 rate_limited` with `Retry-After` header.
+- Moderation: uses Gemini API (`GEMINI_API_KEY`, default model `gemini-3.5-flash-lite`, short `2500ms` timeout, structured JSON output, prompt-injection-safe data wrapping via `system_instruction`) for English, Hindi, and Hinglish. Falls back to the local multilingual blocklist if unconfigured, timed out, quota-limited (`429`), or unparseable.
+- Errors: `400 validation_error` / `bad_request`, `401 unauthorized`, `404 not_found`, `422 moderation_rejected` (never stored or shown), `429 rate_limited`
 
 #### `POST /api/matches/{id}/predictions`
 Requires `Authorization: Bearer <JWT>`. Submits a run-total bucket prediction for an unstarted over in the match's current cycle.
@@ -230,9 +253,19 @@ Requires `Authorization: Bearer <ADMIN_JWT>`. Manually triggers and saves one si
    - Updated `README.md` with new endpoints and explicit definition of "next" bucket = neighbouring bucket.
    - Added `PredictionBucketTest` (3 unit tests) and `PredictionIntegrationTest` (9 integration tests covering auth, validation, double submit, concurrent double submit, wide locking, atomic lock race with simulator, exact/neighbour/miss & single-score idempotency, mid-over innings end, async auto-scoring, tie-aware leaderboard & cycle filter).
    - Verified: `38/38` backend tests pass (`0` failures, `0` errors) and frontend `tsc -b && vite build` succeeds.
+7. **Fan Chat with AI Moderation & Rate Limiting (Step 12)** —
+   - Reused existing `chat_messages` table from `V1__init.sql` (no new migration needed; `V1`, `V2`, `V3` untouched).
+   - Added `AppChatProperties`, `ChatMessage`, `ChatMessageRepository`, `ChatDtos`, `ChatService`, and `ChatController` exposing public `GET /api/matches/{id}/chat?limit=<n>` (oldest-first) and authenticated `POST /api/matches/{id}/chat` (`{text}`, 1–500 chars).
+   - Implemented atomic per-user sliding-window `ChatRateLimiter` (`5` messages / `10s`, `ConcurrentHashMap.compute`, `429 rate_limited` + `Retry-After` header, periodic idle eviction). Runs before moderation to protect API quota.
+   - Added `GeminiModerationClient` + `HttpGeminiModerationClient` (uses `GEMINI_API_KEY` via `x-goog-api-key` header, default model `gemini-3.5-flash-lite` per official free-tier docs, `2500ms` timeout, `system_instruction` + JSON-encoded `{"message": ...}` data wrapper to resist prompt injection, structured JSON schema output, safety block handling).
+   - Added `ChatModerationService` + `LocalChatBlocklist` (English, Hindi Devanagari, and Hinglish with leetspeak/repeated-char normalization and cricket praise false-positive guard). Transparent fallback when Gemini is unset, times out, hits quota, or errors. Rejected messages return `422 moderation_rejected` and are never stored or broadcast.
+   - Registered a completely separate `/ws/chat` endpoint (`ChatWebSocketConfig`, `ChatWebSocketHandshakeInterceptor`, `ChatWebSocketHandler`, `ChatWebSocketHub`) with post-commit broadcast and bounded per-session queues — **zero changes** to the ball socket (`ws/*`).
+   - Permitted public `GET /api/matches/*/chat` and `GET /ws/chat` in `SecurityConfig.java`; mapped `429`/`422` in `ApiExceptionHandler.java`; documented env vars in `.env.example` and `README.md`.
+   - Built mobile-first `FanChatPanel.tsx` (integrated into `MatchCenter.tsx`) with history loading, live `/ws/chat` streaming with backoff reconnect, loading/empty/error states, sign-in prompt when logged out, character counter, Enter-to-send, moderation/rate-limit feedback, and safe React text rendering.
+   - Added mocked-AI tests: `ChatRateLimiterTest` (2), `LocalChatBlocklistTest` (2), `ChatModerationServiceTest` (3), `HttpGeminiModerationClientTest` (3), and `ChatIntegrationTest` (6) covering auth, validation, persistence, `/ws/chat` isolation from `/ws`, `422` non-persistence, Gemini quota fallback, concurrent burst rate limiting, and handshake validation.
+   - Verified: `54/54` backend tests pass (`0` failures, `0` errors) and frontend `tsc -b && vite build` succeeds.
 
 ## Next Steps
 
-1. Live match chat (`chat_messages` API + UI + moderation/rate limits).
-2. Optional AI commentary / match insights.
-3. Production deployment & end-to-end smoke checks on PostgreSQL 17.
+1. Optional AI commentary / match insights.
+2. Production deployment & end-to-end smoke checks on PostgreSQL 17 (including `GEMINI_API_KEY` env var on Render).

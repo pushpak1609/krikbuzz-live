@@ -6,6 +6,7 @@ import {
   type SimulateResponse,
 } from '../types/auth';
 import type { BallsResponse, MatchesResponse } from '../types/match';
+import type { ChatHistoryResponse, ChatMessage } from '../types/chat';
 import type {
   LeaderboardResponse,
   MyPredictionsResponse,
@@ -116,4 +117,24 @@ export function fetchLeaderboard(matchId: string, cycle?: number): Promise<Leade
   return requestJson<LeaderboardResponse>(
     `/api/matches/${encodeURIComponent(matchId)}/leaderboard${qs}`,
   );
+}
+
+export function fetchChatHistory(matchId: string, limit = 50): Promise<ChatHistoryResponse> {
+  return requestJson<ChatHistoryResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/chat?limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
+export function sendChatMessage(
+  matchId: string,
+  token: string,
+  text: string,
+): Promise<ChatMessage> {
+  return requestJson<ChatMessage>(`/api/matches/${encodeURIComponent(matchId)}/chat`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ text }),
+  });
 }

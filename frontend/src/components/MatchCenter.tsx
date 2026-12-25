@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchMatches, simulateMatch } from '../api/client';
+import { FanChatPanel } from './FanChatPanel';
 import { PredictionsPanel } from './PredictionsPanel';
 import { ApiError, type AuthResponse } from '../types/auth';
 import type {
@@ -689,6 +690,13 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
       <PredictionsPanel
         match={match}
         latestBall={balls[0] ?? null}
+        auth={auth}
+        onRequestSignIn={onRequestSignIn}
+      />
+
+      {/* Live Fan Chat */}
+      <FanChatPanel
+        matchId={match.id}
         auth={auth}
         onRequestSignIn={onRequestSignIn}
       />

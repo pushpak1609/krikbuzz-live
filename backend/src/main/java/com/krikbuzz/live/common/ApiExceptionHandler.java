@@ -3,6 +3,8 @@ package com.krikbuzz.live.common;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.krikbuzz.live.auth.EmailAlreadyExistsException;
 import com.krikbuzz.live.auth.InvalidCredentialsException;
+import com.krikbuzz.live.chat.ChatModerationRejectedException;
+import com.krikbuzz.live.chat.ChatRateLimitException;
 import com.krikbuzz.live.match.MatchNotFoundException;
 import com.krikbuzz.live.prediction.OverLockedException;
 import com.krikbuzz.live.prediction.PredictionAlreadyExistsException;
@@ -63,6 +65,19 @@ public class ApiExceptionHandler {
     public ResponseEntity<ApiError> handleOverLocked(OverLockedException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(new ApiError("over_locked", ex.getMessage(), null));
+    }
+
+    @ExceptionHandler(ChatRateLimitException.class)
+    public ResponseEntity<ApiError> handleRateLimited(ChatRateLimitException ex) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", String.valueOf(ex.getRetryAfterSeconds()))
+                .body(new ApiError("rate_limited", ex.getMessage(), null));
+    }
+
+    @ExceptionHandler(ChatModerationRejectedException.class)
+    public ResponseEntity<ApiError> handleModerationRejected(ChatModerationRejectedException ex) {
+        return ResponseEntity.status(422)
+                .body(new ApiError("moderation_rejected", ex.getMessage(), null));
     }
 
     @ExceptionHandler(MatchNotFoundException.class)
