@@ -2,6 +2,8 @@
 
 Real-time cricket match centre (project skeleton and database setup).
 
+**Live Demo:** https://krikbuzz-live-vytx.onrender.com
+
 ## Stack
 
 - **Database:** PostgreSQL 17 (Docker Compose)
