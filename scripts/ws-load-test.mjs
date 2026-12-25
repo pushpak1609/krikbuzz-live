@@ -22,6 +22,8 @@ function parseArgs(argv) {
     httpProtocol: 'http',
     since: null,
     reconnectSample: 0,
+    clockSync: true,
+    clockOffsetOverride: null,
   };
 
   for (const raw of argv) {
@@ -35,12 +37,91 @@ function parseArgs(argv) {
     else if (key === 'matchId') args.matchId = val;
     else if (key === 'since') args.since = Number(val);
     else if (key === 'reconnect-sample') args.reconnectSample = Number(val);
+    else if (key === 'no-clock-sync') args.clockSync = false;
+    else if (key === 'clock-offset-ms') args.clockOffsetOverride = Number(val);
     else if (key === 'tls' && val === 'true') {
       args.protocol = 'wss';
       args.httpProtocol = 'https';
     }
   }
+
+  // Allow passing full URLs such as --host=wss://example.com
+  const schemeMatch = args.host.match(/^(wss|ws|https|http):\/\/(.+)$/i);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    args.host = schemeMatch[2].replace(/\/+$/, '');
+    if (scheme === 'wss' || scheme === 'https') {
+      args.protocol = 'wss';
+      args.httpProtocol = 'https';
+    } else {
+      args.protocol = 'ws';
+      args.httpProtocol = 'http';
+    }
+  } else {
+    args.host = args.host.replace(/\/+$/, '');
+  }
+
   return args;
+}
+
+function isLocalHost(host) {
+  return /^(localhost|127\.0\.0\.1|\[\:\:1\])(:\d+)?$/i.test(host);
+}
+
+/**
+ * Estimates (localClockMs - serverClockMs) by observing HTTP Date header second transitions.
+ * HTTP Date headers have 1s resolution truncated downward, so bracketing the exact moment
+ * the header flips to second S gives sub-150ms accuracy without requiring server changes.
+ */
+async function measureClockOffset(args) {
+  if (args.clockOffsetOverride !== null && !Number.isNaN(args.clockOffsetOverride)) {
+    return { offsetMs: args.clockOffsetOverride, uncertaintyMs: 0, samples: 0, source: 'override' };
+  }
+  if (!args.clockSync || isLocalHost(args.host)) {
+    return { offsetMs: 0, uncertaintyMs: 0, samples: 0, source: 'skipped' };
+  }
+
+  const url = `${args.httpProtocol}://${args.host}/api/health`;
+  // Warm up connection so TLS handshake does not inflate the first flip bracket.
+  await fetch(url, { cache: 'no-store' }).then((r) => r.text()).catch(() => {});
+
+  let prevDate = null;
+  let prevT1 = null;
+  const estimates = [];
+
+  for (let i = 0; i < 80 && estimates.length < 3; i++) {
+    const t0 = Date.now();
+    const res = await fetch(url, { cache: 'no-store' });
+    const t1 = Date.now();
+    await res.text();
+    const dateHeader = res.headers.get('date');
+    const rtt = t1 - t0;
+    if (!dateHeader) break;
+
+    if (prevDate && dateHeader !== prevDate && prevT1 !== null && rtt < 300) {
+      const serverFlipMs = Date.parse(dateHeader);
+      if (!Number.isNaN(serverFlipMs)) {
+        const localFlipMs = (prevT1 + t0) / 2;
+        const uncertaintyMs = Math.max(t1 - prevT1, 0) / 2;
+        estimates.push({ offsetMs: localFlipMs - serverFlipMs, uncertaintyMs });
+      }
+    }
+    prevDate = dateHeader;
+    prevT1 = t1;
+    await new Promise((r) => setTimeout(r, 60));
+  }
+
+  if (estimates.length === 0) {
+    return { offsetMs: 0, uncertaintyMs: null, samples: 0, source: 'unavailable' };
+  }
+  estimates.sort((a, b) => a.offsetMs - b.offsetMs);
+  const median = estimates[Math.floor(estimates.length / 2)];
+  return {
+    offsetMs: Math.round(median.offsetMs),
+    uncertaintyMs: Math.round(median.uncertaintyMs),
+    samples: estimates.length,
+    source: 'http-date-flip',
+  };
 }
 
 function percentile(sorted, p) {
@@ -129,7 +210,9 @@ function connectClient(id, url, state, shouldClose) {
 
       const createdAtMs = msg.createdAt ? Date.parse(msg.createdAt) : NaN;
       if (!Number.isNaN(createdAtMs)) {
-        state.delaysMs.push(receivedAt - createdAtMs);
+        const delay = receivedAt - createdAtMs;
+        state.delaysMs.push(delay);
+        state.delaysBySeq.set(seq, delay);
       }
       state.arrivalsBySeq.set(seq, receivedAt);
     };
@@ -160,6 +243,7 @@ async function main() {
   }
 
   const args = parseArgs(process.argv.slice(2));
+  const clockSync = await measureClockOffset(args);
   const startSince = args.since !== null ? args.since : await fetchCurrentLastSeq(args);
   const wsUrl = (since) =>
     `${args.protocol}://${args.host}/ws?matchId=${encodeURIComponent(args.matchId)}&since=${encodeURIComponent(String(since))}`;
@@ -169,6 +253,15 @@ async function main() {
   console.log(`  Clients:          ${args.clients}`);
   console.log(`  Duration:         ${args.durationMs}ms`);
   console.log(`  Start since seq:  ${startSince}`);
+  if (clockSync.source === 'http-date-flip') {
+    console.log(
+      `  Clock offset:     ${clockSync.offsetMs}ms (±${clockSync.uncertaintyMs}ms, ${clockSync.samples} flips, local - server)`,
+    );
+  } else if (clockSync.source === 'override') {
+    console.log(`  Clock offset:     ${clockSync.offsetMs}ms (manual override, local - server)`);
+  } else {
+    console.log(`  Clock offset:     0ms (${clockSync.source})`);
+  }
   if (args.reconnectSample > 0) {
     console.log(`  Reconnect sample: ${args.reconnectSample} clients will drop & reconnect mid-run`);
   }
@@ -188,6 +281,7 @@ async function main() {
     duplicates: 0,
     outOfOrder: 0,
     delaysMs: [],
+    delaysBySeq: new Map(),
     arrivalsBySeq: new Map(),
     reconnects: 0,
   }));
@@ -296,6 +390,31 @@ async function main() {
     }
   }
 
+  const correctedDelays = allDelays.map((d) => d - clockSync.offsetMs);
+
+  // Also summarize excluding the very first ball after connect burst to distinguish steady state
+  const settledDelays = [];
+  const settledSpreads = [];
+  const firstSeq = sortedExpectedSeqs.length > 0 ? sortedExpectedSeqs[0] : null;
+  for (const seq of sortedExpectedSeqs) {
+    if (seq === firstSeq) continue;
+    const times = [];
+    for (const state of states) {
+      const t = state.arrivalsBySeq.get(seq);
+      if (t !== undefined) times.push(t);
+    }
+    if (times.length >= 2) {
+      times.sort((a, b) => a - b);
+      settledSpreads.push(times[times.length - 1] - times[0]);
+    }
+  }
+  for (const state of states) {
+    for (const [seq, rawDelay] of state.delaysBySeq) {
+      if (seq === firstSeq || seq <= startSince) continue;
+      settledDelays.push(rawDelay - clockSync.offsetMs);
+    }
+  }
+
   console.log('\n=== Results ===');
   console.log(`  Clients connected:   ${connectedCount}/${args.clients} (failed: ${failedCount})`);
   console.log(`  Unique balls seen:   ${sortedExpectedSeqs.length} (${sortedExpectedSeqs.length > 0 ? `${sortedExpectedSeqs[0]}..${sortedExpectedSeqs[sortedExpectedSeqs.length - 1]}` : 'none'})`);
@@ -306,8 +425,15 @@ async function main() {
   console.log(`  Out-of-order msgs:   ${totalOutOfOrder}`);
   console.log(`  Runtime/parse errs:  ${totalErrors}`);
   console.log(`  Clients with issues: ${clientsWithIssues}`);
-  console.log(`  Delivery delay:      ${formatStats(allDelays)}`);
+  console.log(`  Delay (raw):         ${formatStats(allDelays)}`);
+  console.log(`  Delay (clock-corr):  ${formatStats(correctedDelays)}`);
+  if (settledDelays.length > 0) {
+    console.log(`  Delay (corr,excl1):  ${formatStats(settledDelays)}`);
+  }
   console.log(`  Fan-out spread:      ${formatStats(spreadsBySeq)}`);
+  if (settledSpreads.length > 0) {
+    console.log(`  Spread (excl 1st):   ${formatStats(settledSpreads)}`);
+  }
 
   if (sortedExpectedSeqs.length === 0) {
     console.warn('\nWARNING: No live balls were observed during the test window.');

@@ -14,14 +14,17 @@ import org.springframework.web.util.UriComponentsBuilder;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class BallWebSocketHandshakeInterceptor implements HandshakeInterceptor {
 
     static final String ATTR_MATCH_ID = "krikbuzz.matchId";
     static final String ATTR_SINCE = "krikbuzz.since";
+    private static final long MATCH_EXISTS_CACHE_TTL_MS = 30_000L;
 
     private final MatchRepository matchRepository;
+    private final ConcurrentHashMap<String, Long> knownMatchExpiryMs = new ConcurrentHashMap<>();
 
     public BallWebSocketHandshakeInterceptor(MatchRepository matchRepository) {
         this.matchRepository = matchRepository;
@@ -60,7 +63,7 @@ public class BallWebSocketHandshakeInterceptor implements HandshakeInterceptor {
             }
         }
 
-        if (!matchRepository.existsById(trimmedMatchId)) {
+        if (!matchExists(trimmedMatchId)) {
             writeError(response, HttpStatus.NOT_FOUND, "not_found", "Match not found: " + trimmedMatchId);
             return false;
         }
@@ -68,6 +71,20 @@ public class BallWebSocketHandshakeInterceptor implements HandshakeInterceptor {
         attributes.put(ATTR_MATCH_ID, trimmedMatchId);
         attributes.put(ATTR_SINCE, since);
         return true;
+    }
+
+    private boolean matchExists(String matchId) {
+        long now = System.currentTimeMillis();
+        Long cachedExpiry = knownMatchExpiryMs.get(matchId);
+        if (cachedExpiry != null && now < cachedExpiry) {
+            return true;
+        }
+        if (matchRepository.existsById(matchId)) {
+            knownMatchExpiryMs.put(matchId, now + MATCH_EXISTS_CACHE_TTL_MS);
+            return true;
+        }
+        knownMatchExpiryMs.remove(matchId);
+        return false;
     }
 
     @Override

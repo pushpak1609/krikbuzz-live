@@ -39,7 +39,7 @@ public class BallWebSocketHub {
     private final ObjectMapper objectMapper;
     private final AppWebSocketProperties properties;
 
-    private final ConcurrentHashMap<String, Set<ClientSession>> subscribersByMatch = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, MatchState> matchStates = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ClientSession> sessionsById = new ConcurrentHashMap<>();
     private final ExecutorService sendExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -57,6 +57,9 @@ public class BallWebSocketHub {
      * Registers the session in REPLAYING mode BEFORE querying the database, then replays all
      * balls with seq > since in order, drains any live balls buffered during replay without
      * gaps or duplicates, and transitions cleanly to LIVE mode.
+     *
+     * When the caller is already at the live edge (since == lastPublishedSeq), transitions
+     * directly to LIVE under the per-match lock without hitting the database.
      */
     public void registerAndReplay(WebSocketSession rawSession, String matchId, int since) {
         WebSocketSession guardedSession = wrapSession(rawSession);
@@ -72,11 +75,18 @@ public class BallWebSocketHub {
         );
 
         sessionsById.put(client.id, client);
-        subscribersByMatch.compute(matchId, (ignored, set) -> {
-            Set<ClientSession> target = (set != null) ? set : ConcurrentHashMap.newKeySet();
-            target.add(client);
-            return target;
-        });
+        MatchState state = matchStates.computeIfAbsent(matchId, ignored -> new MatchState());
+        boolean liveEdgeFastPath;
+        synchronized (state.lock) {
+            state.subscribers.add(client);
+            liveEdgeFastPath = state.lastPublishedSeq >= 0 && since == state.lastPublishedSeq;
+            if (liveEdgeFastPath) {
+                client.finishReplay(List.of());
+            }
+        }
+        if (liveEdgeFastPath) {
+            return;
+        }
 
         // Perform DB replay on a virtual thread so container handshake threads are never blocked.
         sendExecutor.execute(() -> {
@@ -104,26 +114,50 @@ public class BallWebSocketHub {
      * the caller on any slow or dead client socket.
      */
     public void publishBall(String matchId, BallResponse ball) {
-        Set<ClientSession> subscribers = subscribersByMatch.get(matchId);
-        if (subscribers == null || subscribers.isEmpty()) {
-            return;
-        }
-
-        QueuedMessage message = serialize(matchId, ball);
+        MatchState state = matchStates.computeIfAbsent(matchId, ignored -> new MatchState());
+        QueuedMessage message = null;
+        List<Eviction> evictions = null;
         long maxSendNanos = properties.sendTimeLimitMs() * 1_000_000L;
         long nowNanos = System.nanoTime();
-        for (ClientSession client : subscribers) {
-            if (client.isSendStalled(nowNanos, maxSendNanos)) {
-                evictAndClose(client, CloseStatus.SESSION_NOT_RELIABLE, "Per-session send time limit exceeded");
-                continue;
+
+        synchronized (state.lock) {
+            if (ball.seq() > state.lastPublishedSeq) {
+                state.lastPublishedSeq = ball.seq();
             }
-            EnqueueResult result = client.onLiveBall(message);
-            switch (result) {
-                case ENQUEUED -> scheduleDrain(client);
-                case BUFFERED, IGNORED -> {
-                    // Buffered while replaying, duplicate, or already closed
+            if (state.subscribers.isEmpty()) {
+                return;
+            }
+            // Serialize once per ball and reuse the immutable TextMessage frame for every client.
+            message = serialize(matchId, ball);
+            for (ClientSession client : state.subscribers) {
+                if (client.isSendStalled(nowNanos, maxSendNanos)) {
+                    if (evictions == null) {
+                        evictions = new ArrayList<>();
+                    }
+                    evictions.add(new Eviction(client, CloseStatus.SESSION_NOT_RELIABLE,
+                            "Per-session send time limit exceeded"));
+                    continue;
                 }
-                case OVERFLOW -> evictAndClose(client, CloseStatus.POLICY_VIOLATION, "Slow consumer queue limit exceeded");
+                EnqueueResult result = client.onLiveBall(message);
+                switch (result) {
+                    case ENQUEUED -> scheduleDrain(client);
+                    case BUFFERED, IGNORED -> {
+                        // Buffered while replaying, duplicate, or already closed
+                    }
+                    case OVERFLOW -> {
+                        if (evictions == null) {
+                            evictions = new ArrayList<>();
+                        }
+                        evictions.add(new Eviction(client, CloseStatus.POLICY_VIOLATION,
+                                "Slow consumer queue limit exceeded"));
+                    }
+                }
+            }
+        }
+
+        if (evictions != null) {
+            for (Eviction eviction : evictions) {
+                evictAndClose(eviction.client(), eviction.status(), eviction.reason());
             }
         }
     }
@@ -144,8 +178,13 @@ public class BallWebSocketHub {
     }
 
     public int getActiveSessionCount(String matchId) {
-        Set<ClientSession> subscribers = subscribersByMatch.get(matchId);
-        return subscribers == null ? 0 : subscribers.size();
+        MatchState state = matchStates.get(matchId);
+        if (state == null) {
+            return 0;
+        }
+        synchronized (state.lock) {
+            return state.subscribers.size();
+        }
     }
 
     void closeQuietly(WebSocketSession session, CloseStatus status) {
@@ -184,14 +223,17 @@ public class BallWebSocketHub {
         BallWsMessage payload = BallWsMessage.from(matchId, ball);
         String json = objectMapper.writeValueAsString(payload);
         int bytes = json.getBytes(StandardCharsets.UTF_8).length;
-        return new QueuedMessage(ball.seq(), json, bytes);
+        return new QueuedMessage(ball.seq(), new TextMessage(json), bytes);
     }
 
     private void detachFromMatch(ClientSession client) {
-        subscribersByMatch.computeIfPresent(client.matchId, (ignored, set) -> {
-            set.remove(client);
-            return set.isEmpty() ? null : set;
-        });
+        MatchState state = matchStates.get(client.matchId);
+        if (state == null) {
+            return;
+        }
+        synchronized (state.lock) {
+            state.subscribers.remove(client);
+        }
     }
 
     private void evictAndClose(ClientSession client, CloseStatus status, String reason) {
@@ -234,7 +276,7 @@ public class BallWebSocketHub {
                 }
                 client.markSendStarted();
                 try {
-                    client.session.sendMessage(new TextMessage(next.json()));
+                    client.session.sendMessage(next.frame());
                 } finally {
                     client.markSendFinished();
                 }
@@ -265,7 +307,16 @@ public class BallWebSocketHub {
         OVERFLOW
     }
 
-    private record QueuedMessage(int seq, String json, int byteSize) {
+    private record QueuedMessage(int seq, TextMessage frame, int byteSize) {
+    }
+
+    private record Eviction(ClientSession client, CloseStatus status, String reason) {
+    }
+
+    private static final class MatchState {
+        final Object lock = new Object();
+        final Set<ClientSession> subscribers = ConcurrentHashMap.newKeySet();
+        int lastPublishedSeq = -1;
     }
 
     private static final class ClientSession {

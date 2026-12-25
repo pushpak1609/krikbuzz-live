@@ -134,6 +134,22 @@ class BallWebSocketIntegrationTest {
     }
 
     @Test
+    void liveEdgeConnectSkipsReplayQueryAndReceivesNextBall() throws Exception {
+        matchRepository.save(new Match("live-edge", 1, "Mumbai Strikers", "Bangalore Royals", 20));
+        for (int i = 0; i < 3; i++) {
+            simulatorService.simulateNextBall("live-edge");
+        }
+        reset(matchService);
+
+        RecordingClient client = connect("live-edge", 3);
+        simulatorService.simulateNextBall("live-edge");
+
+        List<JsonNode> messages = client.awaitMessages(1, 5, TimeUnit.SECONDS);
+        assertThat(extractSeqs(messages)).containsExactly(4);
+        org.mockito.Mockito.verify(matchService, org.mockito.Mockito.never()).getBallsSince(eq("live-edge"), eq(3));
+    }
+
+    @Test
     void raceDuringReplayHasNoGapsNoDuplicatesAndKeepsReplayBeforeLive() throws Exception {
         // Seed initial deliveries 1..5
         for (int i = 0; i < 5; i++) {
