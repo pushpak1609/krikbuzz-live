@@ -78,7 +78,7 @@ export default function App() {
       </header>
 
       <main className="mx-auto w-full max-w-2xl px-4 py-4 sm:py-6">
-        <MatchCenter auth={auth} />
+        <MatchCenter auth={auth} onRequestSignIn={() => setShowAuthModal(true)} />
       </main>
 
       {showAuthModal && (

@@ -34,6 +34,8 @@ export interface Scoreboard {
   lastSeq: number;
   firstInnings: InningsSummary | null;
   secondInnings: InningsSummary | null;
+  currentOverNo: number;
+  currentOverStarted: boolean;
 }
 
 export interface MatchSummary {

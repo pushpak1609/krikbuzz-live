@@ -6,13 +6,13 @@ Tracks project requirements, API contract, completed work, and next steps.
 
 | ID | Area | Requirement | Status | Notes |
 | --- | --- | --- | --- | --- |
-| M1 | Foundation | Backend (Spring Boot), Frontend (Vite + React + Tailwind), PostgreSQL 17, Flyway schema (`V1`, `V2`), Docker Compose | Done | `V1__init.sql` untouched; `V2__ball_simulator.sql` added |
+| M1 | Foundation | Backend (Spring Boot), Frontend (Vite + React + Tailwind), PostgreSQL 17, Flyway schema (`V1`, `V2`, `V3`), Docker Compose | Done | `V1__init.sql` and `V2__ball_simulator.sql` untouched; `V3__predictions.sql` added |
 | M2 | Auth & Security | Signup (`FAN`), login, BCrypt hashing, HS256 JWT, seeded `ADMIN`, role-guarded `POST /api/matches/{id}/simulate` | Done | Verified by `AuthIntegrationTest` |
 | M3 | Simulator | Looping T20 ball simulator for `demo` (1 ball / 2.5s, 2×20 overs, infinite cycles, survives server restart) | Done | State reconstructed from DB cycle balls; `matches.last_seq` persists monotonically |
 | M4 | Cricket Rules & Scoreboard | Wides/no-balls not legal balls, byes/leg-byes, strike rotation, run-outs, 10 wickets / chased target end innings, server-computed scoreboard | Done | Pure `CricketMatchEngine` + unit tests |
 | M5 | Match API & Feed UI | Public `GET /api/matches` and `GET /api/matches/{id}/balls?since=<seq>`, mobile-first scoreboard & live feed (loading/empty/error states) | Done | Upgraded from polling to WebSocket push with event-driven scoreboard refresh |
 | M6 | Live Transport | WebSocket push for deliveries (`/ws?matchId=<id>&since=<seq>`, post-commit broadcast, gap/duplicate-free replay handoff, per-session limits, frontend reconnect with backoff) | Done | Verified by `BallWebSocketIntegrationTest`, `BallWebSocketHubTest`, and 50-client load test (`0` missed, `0` duplicates) |
-| M7 | Predictions | Over-by-over user predictions, lock rules, scoring, leaderboard | Next | DB table `predictions` ready in `V1__init.sql` |
+| M7 | Predictions | Over-by-over user predictions, lock rules, scoring, leaderboard | Done | Atomic locking via `MatchLockRegistry` + `FOR UPDATE`, async scoring off ball broadcast, live leaderboard UI, verified by `PredictionBucketTest` & `PredictionIntegrationTest` |
 | G1 | Live Chat | Match chat messages persisted & broadcast to connected users | Next | DB table `chat_messages` ready in `V1__init.sql` |
 | G2 | Ops & Capacity | Keep only recent cycles so a 500 MB database never fills up; health check; env-based config | In Progress | Cycle pruning implemented (`SIMULATOR_RETAIN_CYCLES`, default `5`); Docker + Render/Supabase prep done |
 | Bonus | AI Features | AI-generated commentary / insights / win-probability assistant | Next | Not implemented yet |
@@ -79,7 +79,9 @@ Returns all matches with server-computed scoreboards.
         "result": null,
         "lastSeq": 42,
         "firstInnings": null,
-        "secondInnings": null
+        "secondInnings": null,
+        "currentOverNo": 6,
+        "currentOverStarted": true
       }
     }
   ]
@@ -156,6 +158,29 @@ Public Spring native WebSocket stream for live and replayed deliveries.
 - Guarantees: emitted only after database commit (`TransactionSynchronization.afterCommit`); reconnects replay all balls with `seq > since` in order before live balls with zero gaps or duplicates even if balls are bowled during replay.
 - Slow/dead client protection: per-session bounded queues (`WS_MAX_QUEUE_MESSAGES`, `WS_MAX_QUEUE_BYTES`, `WS_MAX_PENDING_LIVE_MESSAGES`), transport limits (`WS_SEND_TIME_LIMIT_MS`, `WS_BUFFER_SIZE_LIMIT_BYTES`), virtual-thread per-session drains, raw-session close on stall/overflow, and immediate cleanup on close/error.
 
+#### `GET /api/matches/{id}/leaderboard?cycle=<n>`
+Public live prediction leaderboard for match `{id}` (all cycles by default, or filtered to `?cycle=<n>`).
+
+- Response (`200 OK`): `{ "matchId": "demo", "currentCycle": 1, "cycleFilter": null, "totalScoredPredictions": 6, "entries": [{ "rank": 1, "userId": 2, "name": "Bob", "points": 13, "predictionsScored": 2, "exactHits": 1, "neighbourHits": 1 }] }`
+- Ranking: sorted by `points DESC`, `exactHits DESC`, `userId ASC`; ties share the same competition rank (`1, 1, 3`). Emails are never exposed.
+- Errors: `400 bad_request` (invalid `cycle`), `404 not_found` (unknown match id)
+
+### Authenticated Endpoints (FAN or ADMIN)
+
+#### `POST /api/matches/{id}/predictions`
+Requires `Authorization: Bearer <JWT>`. Submits a run-total bucket prediction for an unstarted over in the match's current cycle.
+
+- Request: `{ "innings": 1, "over": 0, "bucket": "0-5" | "6-10" | "11+" }` (`over` is 0-based, matching `ball.over`)
+- Response (`201 Created`): `{ "id": 12, "matchId": "demo", "cycle": 1, "innings": 1, "over": 0, "bucket": "6-10", "points": null, "actualRuns": null, "actualBucket": null, "status": "PENDING", "createdAt": "...", "scoredAt": null }`
+- Rules: locks atomically with the ball simulator (first ball of an over, including wides/no-balls, locks it). Scoring is done once asynchronously after the over finishes (or if an innings ends mid-over): `10` exact, `3` neighbouring (`0-5` ↔ `6-10` ↔ `11+`), `0` opposite.
+- Errors: `400 validation_error` / `bad_request`, `401 unauthorized`, `404 not_found`, `409 over_locked` (over started/finished or cycle completed), `409 prediction_exists` (duplicate per fan/match/cycle/innings/over via DB unique constraint)
+
+#### `GET /api/matches/{id}/predictions?allCycles=<bool>`
+Requires `Authorization: Bearer <JWT>`. Returns the logged-in user's predictions for the current cycle (or all cycles when `allCycles=true`).
+
+- Response (`200 OK`): `{ "matchId": "demo", "currentCycle": 1, "predictions": [...] }`
+- Errors: `401 unauthorized`, `404 not_found`
+
 ### Admin-Only Endpoints
 
 #### `POST /api/matches/{id}/simulate`
@@ -193,10 +218,21 @@ Requires `Authorization: Bearer <ADMIN_JWT>`. Manually triggers and saves one si
    - Updated `application.yml` to honor `PORT` (`${PORT:8080}`), enable `forward-headers-strategy: framework`, bound Tomcat threads (`25` max / `2` min-spare), configure a small Hikari pool (`DB_POOL_MAX=5`, `DB_POOL_MIN_IDLE=1`), support `DB_SSLMODE` (default `prefer`, `require` for Supabase), and remove hardcoded `DB_PASSWORD` fallback.
    - Permitted public `GET` access to bundled static frontend assets (`/`, `/index.html`, `/assets/**`, icons/fonts/manifest) in `SecurityConfig.java` while keeping all API protections unchanged.
    - Verified locally under `--memory=512m` with `PORT=18080` against isolated PostgreSQL 17: started in ~7.5s, `~268 MiB / 512 MiB` RAM, `5` JDBC connections, `/` and `/assets/*` served `200`, `ADMIN` login/simulate `200`, unauthorized routes `401`, `/ws` (15 clients, 5 reconnecting) `0` missed / `0` duplicates / `0` out-of-order, and confirmed `sslmode=require` is strictly enforced (not downgraded).
+6. **Predictions & Leaderboard (Step 11)** —
+   - Added Flyway migration `V3__predictions.sql` (`actual_runs`, `actual_bucket`, `scored_at`, bucket `CHECK` constraints, partial index for scored leaderboard queries) without touching `V1` or `V2`.
+   - Extracted shared `MatchLockRegistry` and added pessimistic `matches` row locking (`findByIdForUpdate`) so `POST /api/matches/{id}/predictions` and `BallSimulatorService` lock overs atomically — even a wide or no-ball on the first delivery immediately locks that over.
+   - Enforced one prediction per fan per over per cycle via `uq_predictions_user_match_cycle_innings_over`, translating `DataIntegrityViolationException` to `409 prediction_exists`.
+   - Added `PredictionBucket` (`0-5`, `6-10`, `11+`), `Prediction`, `PredictionRepository`, `PredictionService`, `PredictionController`, and `OverScoringService`. Scoring runs **asynchronously on a virtual thread after** the ball commit and `webSocketHub.publishBall(...)`, keeping ball broadcasts fast and `/ws` frames pure.
+   - Scores once (`WHERE points IS NULL`) when an over finishes or an innings ends mid-over: `10` exact, `3` neighbouring (`0-5` ↔ `6-10` ↔ `11+`), `0` opposite.
+   - Added public `GET /api/matches/{id}/leaderboard` (competition ranking, match or `?cycle=<n>` scope, no email leakage) and authenticated `GET /api/matches/{id}/predictions`.
+   - Exposed `currentOverNo` and `currentOverStarted` on `ScoreboardResponse` so the UI knows the exact open/locked over on initial load and after wides/no-balls.
+   - Built mobile-first `PredictionsPanel.tsx` with open, locked, loading, empty, and error states, sign-in prompt when logged out, personal pick history, and live leaderboard updates triggered on over/status changes (plus a gentle 10s fallback refresh).
+   - Updated `README.md` with new endpoints and explicit definition of "next" bucket = neighbouring bucket.
+   - Added `PredictionBucketTest` (3 unit tests) and `PredictionIntegrationTest` (9 integration tests covering auth, validation, double submit, concurrent double submit, wide locking, atomic lock race with simulator, exact/neighbour/miss & single-score idempotency, mid-over innings end, async auto-scoring, tie-aware leaderboard & cycle filter).
+   - Verified: `38/38` backend tests pass (`0` failures, `0` errors) and frontend `tsc -b && vite build` succeeds.
 
 ## Next Steps
 
-1. Over predictions (`POST/GET /api/matches/{id}/predictions`), automatic scoring at over end, and leaderboard.
-2. Live match chat (`chat_messages` API + UI + moderation/rate limits).
-3. Optional AI commentary / match insights.
-4. Production deployment & end-to-end smoke checks on PostgreSQL 17.
+1. Live match chat (`chat_messages` API + UI + moderation/rate limits).
+2. Optional AI commentary / match insights.
+3. Production deployment & end-to-end smoke checks on PostgreSQL 17.

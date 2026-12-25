@@ -6,6 +6,12 @@ import {
   type SimulateResponse,
 } from '../types/auth';
 import type { BallsResponse, MatchesResponse } from '../types/match';
+import type {
+  LeaderboardResponse,
+  MyPredictionsResponse,
+  PredictionBucket,
+  PredictionRecord,
+} from '../types/prediction';
 
 async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, {
@@ -78,4 +84,36 @@ export function simulateMatch(matchId: string, token: string): Promise<SimulateR
       Authorization: `Bearer ${token}`,
     },
   });
+}
+
+export function createPrediction(
+  matchId: string,
+  token: string,
+  payload: { innings: number; over: number; bucket: PredictionBucket },
+): Promise<PredictionRecord> {
+  return requestJson<PredictionRecord>(`/api/matches/${encodeURIComponent(matchId)}/predictions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchMyPredictions(
+  matchId: string,
+  token: string,
+): Promise<MyPredictionsResponse> {
+  return requestJson<MyPredictionsResponse>(`/api/matches/${encodeURIComponent(matchId)}/predictions`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+}
+
+export function fetchLeaderboard(matchId: string, cycle?: number): Promise<LeaderboardResponse> {
+  const qs = cycle ? `?cycle=${encodeURIComponent(String(cycle))}` : '';
+  return requestJson<LeaderboardResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/leaderboard${qs}`,
+  );
 }

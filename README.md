@@ -45,14 +45,30 @@ cd backend
 .\mvnw.cmd spring-boot:run
 ```
 
-The backend runs on `http://localhost:8080`, runs Flyway migrations (`V1__init.sql`, `V2__ball_simulator.sql`) automatically, validates Hibernate mappings (`ddl-auto: validate`), seeds the initial `ADMIN` account and `demo` match if missing, starts the looping ball simulator for `demo` (one delivery every 2.5 seconds), and exposes:
+The backend runs on `http://localhost:8080`, runs Flyway migrations (`V1__init.sql`, `V2__ball_simulator.sql`, `V3__predictions.sql`) automatically, validates Hibernate mappings (`ddl-auto: validate`), seeds the initial `ADMIN` account and `demo` match if missing, starts the looping ball simulator for `demo` (one delivery every 2.5 seconds), and exposes:
 
 - `GET /api/health` → `{"status":"ok"}` (public)
 - `GET /api/matches` → matches with server-computed scoreboards (public)
 - `GET /api/matches/{id}/balls?since=<seq>` → `{"balls":[...]}` ordered by `seq` (public)
+- `GET /api/matches/{id}/leaderboard` → live prediction leaderboard (public; optional `?cycle=<n>`)
 - `POST /api/auth/signup` → creates a `FAN` account and returns `{token, user}` (public)
 - `POST /api/auth/login` → verifies credentials and returns `{token, user}` (public)
+- `POST /api/matches/{id}/predictions` → submits an over prediction `{innings, over, bucket}` (login required; `over` is 0-based)
+- `GET /api/matches/{id}/predictions` → lists the logged-in user's predictions for the current cycle (login required; optional `?allCycles=true`)
 - `POST /api/matches/{id}/simulate` → simulates one delivery (`ADMIN` Bearer JWT required)
+
+### Prediction Rules & Scoring
+
+- Allowed run buckets (ordered): `"0-5"`, `"6-10"`, `"11+"`. Runs include batter runs and all extras in that over.
+- Only unstarted overs in the current cycle are open (`over` is 0-based, matching `ball.over`). The first delivery of an over — even a wide or no-ball — locks it atomically with the ball simulator.
+- One prediction per fan per over per cycle (enforced by a database unique constraint; duplicates return `409`).
+- Each over is scored **once** asynchronously after it finishes (or immediately if an innings ends mid-over, using runs scored in the balls bowled in that over):
+  - **10 points** for the exact bucket.
+  - **3 points** for the **next** bucket, defined here as a **neighbouring** bucket (`0-5` ↔ `6-10` ↔ `11+`, distance 1):
+    - If actual is `0-5`, `6-10` scores 3.
+    - If actual is `6-10`, both `0-5` and `11+` score 3.
+    - If actual is `11+`, `6-10` scores 3.
+  - **0 points** for opposite-end buckets (`0-5` vs `11+`).
 
 Database, security, server, and simulator settings can be overridden via environment variables (or `.env`):
 - `PORT` (default: `8080`; set automatically by Render)

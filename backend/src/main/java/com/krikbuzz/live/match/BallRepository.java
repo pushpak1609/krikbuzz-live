@@ -16,6 +16,15 @@ public interface BallRepository extends JpaRepository<Ball, Long> {
     @Query("SELECT COALESCE(MAX(b.seq), 0) FROM Ball b WHERE b.matchId = :matchId")
     int findMaxSeqByMatchId(@Param("matchId") String matchId);
 
+    @Query("SELECT COALESCE(SUM(b.runsScored + b.extras), 0) FROM Ball b "
+            + "WHERE b.matchId = :matchId AND b.cycle = :cycle AND b.innings = :innings AND b.overNo = :overNo")
+    int sumRunsForOver(
+            @Param("matchId") String matchId,
+            @Param("cycle") int cycle,
+            @Param("innings") int innings,
+            @Param("overNo") int overNo
+    );
+
     @Modifying
     @Query("DELETE FROM Ball b WHERE b.matchId = :matchId AND b.cycle < :minCycleToKeep")
     int deleteOldCycles(@Param("matchId") String matchId, @Param("minCycleToKeep") int minCycleToKeep);

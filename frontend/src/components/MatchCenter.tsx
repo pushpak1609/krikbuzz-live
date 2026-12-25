@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchMatches, simulateMatch } from '../api/client';
+import { PredictionsPanel } from './PredictionsPanel';
 import { ApiError, type AuthResponse } from '../types/auth';
 import type {
   BallEvent,
@@ -16,6 +17,7 @@ const SCOREBOARD_REFRESH_DEBOUNCE_MS = 150;
 
 interface MatchCenterProps {
   auth: AuthResponse | null;
+  onRequestSignIn: () => void;
 }
 
 function buildWebSocketUrl(matchId: string, since: number): string {
@@ -151,7 +153,7 @@ function extraLabel(ball: BallEvent): string | null {
   return `${friendly} +${ball.extras}`;
 }
 
-export function MatchCenter({ auth }: MatchCenterProps) {
+export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
   const [match, setMatch] = useState<MatchSummary | null>(null);
   const [balls, setBalls] = useState<BallEvent[]>([]);
   const [loading, setLoading] = useState(true);
@@ -682,6 +684,14 @@ export function MatchCenter({ auth }: MatchCenterProps) {
           )}
         </div>
       </section>
+
+      {/* Predictions & Leaderboard */}
+      <PredictionsPanel
+        match={match}
+        latestBall={balls[0] ?? null}
+        auth={auth}
+        onRequestSignIn={onRequestSignIn}
+      />
 
       {/* Ball-by-Ball Feed */}
       <section

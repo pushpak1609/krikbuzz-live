@@ -28,6 +28,7 @@ public class CricketMatchEngine {
     private int legalBalls = 0;
     private int overNo = 0;
     private int legalBallsInOver = 0;
+    private boolean currentOverStarted = false;
 
     private List<String> battingOrder;
     private List<String> bowlingOrder;
@@ -75,6 +76,7 @@ public class CricketMatchEngine {
         this.legalBalls = 0;
         this.overNo = 0;
         this.legalBallsInOver = 0;
+        this.currentOverStarted = false;
         this.target = nextTarget;
         this.inningsFinished = false;
 
@@ -125,6 +127,10 @@ public class CricketMatchEngine {
 
     public int getLegalBallsInOver() {
         return legalBallsInOver;
+    }
+
+    public boolean isCurrentOverStarted() {
+        return currentOverStarted;
     }
 
     public String getStriker() {
@@ -232,6 +238,7 @@ public class CricketMatchEngine {
             String dismissedPlayer
     ) {
         hasAnyBallInCycle = true;
+        currentOverStarted = true;
         runs += batterRuns + extras;
 
         int physicalRunsCrossed = computePhysicalRunsCrossed(batterRuns, extras, extraType);
@@ -275,6 +282,7 @@ public class CricketMatchEngine {
         if (legal && legalBallsInOver == LEGAL_BALLS_PER_OVER) {
             overNo++;
             legalBallsInOver = 0;
+            currentOverStarted = false;
             swapStrike();
             bowlerIndex = (bowlerIndex + 1) % bowlingOrder.size();
             bowler = bowlingOrder.get(bowlerIndex);
@@ -369,7 +377,9 @@ public class CricketMatchEngine {
                 result,
                 lastSeq,
                 firstInningsSummary,
-                secondInningsSummary
+                secondInningsSummary,
+                overNo,
+                currentOverStarted
         );
     }
 

@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.krikbuzz.live.auth.EmailAlreadyExistsException;
 import com.krikbuzz.live.auth.InvalidCredentialsException;
 import com.krikbuzz.live.match.MatchNotFoundException;
+import com.krikbuzz.live.prediction.OverLockedException;
+import com.krikbuzz.live.prediction.PredictionAlreadyExistsException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -49,6 +51,18 @@ public class ApiExceptionHandler {
     public ResponseEntity<ApiError> handleInvalidCredentials(InvalidCredentialsException ex) {
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                 .body(new ApiError("invalid_credentials", ex.getMessage(), null));
+    }
+
+    @ExceptionHandler(PredictionAlreadyExistsException.class)
+    public ResponseEntity<ApiError> handleDuplicatePrediction(PredictionAlreadyExistsException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(new ApiError("prediction_exists", ex.getMessage(), null));
+    }
+
+    @ExceptionHandler(OverLockedException.class)
+    public ResponseEntity<ApiError> handleOverLocked(OverLockedException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(new ApiError("over_locked", ex.getMessage(), null));
     }
 
     @ExceptionHandler(MatchNotFoundException.class)

@@ -56,7 +56,9 @@ public final class MatchDtos {
             String result,
             int lastSeq,
             InningsSummaryResponse firstInnings,
-            InningsSummaryResponse secondInnings
+            InningsSummaryResponse secondInnings,
+            int currentOverNo,
+            boolean currentOverStarted
     ) {
     }
 
