@@ -45,20 +45,22 @@ cd backend
 .\mvnw.cmd spring-boot:run
 ```
 
-The backend runs on `http://localhost:8080`, runs Flyway migrations (`V1__init.sql`, `V2__ball_simulator.sql`, `V3__predictions.sql`) automatically, validates Hibernate mappings (`ddl-auto: validate`), seeds the initial `ADMIN` account and `demo` match if missing, starts the looping ball simulator for `demo` (one delivery every 2.5 seconds), and exposes:
+The backend runs on `http://localhost:8080`, runs Flyway migrations (`V1__init.sql`, `V2__ball_simulator.sql`, `V3__predictions.sql`, `V4__innings_summaries.sql`) automatically, validates Hibernate mappings (`ddl-auto: validate`), seeds the initial `ADMIN` account and `demo` match if missing, starts the looping ball simulator for `demo` (one delivery every 2.5 seconds), and exposes:
 
 - `GET /api/health` → `{"status":"ok"}` (public)
 - `GET /api/matches` → matches with server-computed scoreboards (public)
 - `GET /api/matches/{id}/balls?since=<seq>` → `{"balls":[...]}` ordered by `seq` (public)
 - `GET /api/matches/{id}/leaderboard` → live prediction leaderboard (public; optional `?cycle=<n>`)
 - `GET /api/matches/{id}/chat?limit=<n>` → recent fan chat history, oldest-first (public; default `50`, max `100`)
+- `GET /api/matches/{id}/summaries` → grounded innings summaries with 3 highlights (public; optional `?cycle=<n>`)
 - `POST /api/auth/signup` → creates a `FAN` account and returns `{token, user}` (public)
 - `POST /api/auth/login` → verifies credentials and returns `{token, user}` (public)
 - `POST /api/matches/{id}/predictions` → submits an over prediction `{innings, over, bucket}` (login required; `over` is 0-based)
 - `GET /api/matches/{id}/predictions` → lists the logged-in user's predictions for the current cycle (login required; optional `?allCycles=true`)
 - `POST /api/matches/{id}/chat` → posts a fan chat message `{text}` (login required; rate-limited to `5` per `10s` per user; AI-moderated for English/Hindi/Hinglish)
+- `POST /api/matches/{id}/ask` → asks a match question `{question}` returning `{"answer":"..."}` (login required; rate-limited to `5` per `60s` per user; DB-computed stats with strict numeric grounding & offline fallback)
 - `POST /api/matches/{id}/simulate` → simulates one delivery (`ADMIN` Bearer JWT required)
-- `WS /ws?matchId=<id>&since=<seq>` → live & replayed ball deliveries (public)
+- `WS /ws?matchId=<id>&since=<seq>` → live & replayed ball deliveries plus async `type: "commentary"` and `type: "innings_summary"` updates (public)
 - `WS /ws/chat?matchId=<id>` → live fan chat messages (public, separate from `/ws`)
 
 ### Prediction Rules & Scoring
@@ -92,6 +94,9 @@ Database, security, server, and simulator settings can be overridden via environ
 - `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`)
 - `GEMINI_TIMEOUT_MS` (default: `2500`)
 - `CHAT_RATE_LIMIT_MAX_MESSAGES` (default: `5`), `CHAT_RATE_LIMIT_WINDOW_SECONDS` (default: `10`)
+- `AI_COMMENTARY_ENABLED` (default: `true`), `AI_COMMENTARY_MAX_RPM` (default: `10`), `AI_COMMENTARY_MIN_INTERVAL_MS` (default: `4000`)
+- `AI_ASK_RATE_LIMIT_MAX` (default: `5`), `AI_ASK_RATE_LIMIT_WINDOW_SECONDS` (default: `60`), `AI_ASK_MAX_QUESTION_LENGTH` (default: `250`)
+- `AI_SUMMARY_ENABLED` (default: `true`)
 
 ### 4. Start the Frontend
 

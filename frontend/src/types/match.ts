@@ -70,6 +70,7 @@ export interface BallEvent {
   wicketType: string | null;
   dismissedPlayer: string | null;
   commentary: string;
+  aiEnhanced?: boolean;
   createdAt: string;
 }
 

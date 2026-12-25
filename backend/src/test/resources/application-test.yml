@@ -43,3 +43,19 @@ app:
       model: gemini-3.5-flash-lite
       timeout-ms: 1500
       base-url: https://generativelanguage.googleapis.com
+  ai:
+    commentary:
+      enabled: true
+      max-calls-per-minute: 60
+      min-interval-ms: 10
+    ask:
+      rate-limit-max-requests: 5
+      rate-limit-window-seconds: 60
+      max-question-length: 250
+    summary:
+      enabled: true
+    gemini:
+      api-key: ""
+      model: gemini-3.5-flash-lite
+      timeout-ms: 1500
+      base-url: https://generativelanguage.googleapis.com

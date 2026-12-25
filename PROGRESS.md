@@ -15,7 +15,7 @@ Tracks project requirements, API contract, completed work, and next steps.
 | M7 | Predictions | Over-by-over user predictions, lock rules, scoring, leaderboard | Done | Atomic locking via `MatchLockRegistry` + `FOR UPDATE`, async scoring off ball broadcast, live leaderboard UI, verified by `PredictionBucketTest` & `PredictionIntegrationTest` |
 | G1 | Live Chat | Match chat messages persisted & broadcast to connected users | Done | Rate-limited (5/10s atomic), Gemini AI moderation (English/Hindi/Hinglish) with local blocklist fallback, separate `/ws/chat`, mobile UI, verified by 16 new chat tests (`54/54` backend tests pass) |
 | G2 | Ops & Capacity | Keep only recent cycles so a 500 MB database never fills up; health check; env-based config | In Progress | Cycle pruning implemented (`SIMULATOR_RETAIN_CYCLES`, default `5`); Docker + Render/Supabase prep done |
-| Bonus | AI Features | AI-generated commentary / insights / win-probability assistant | Next | Not implemented yet |
+| Bonus | AI Features | Grounded per-ball commentary, `/ask` stats assistant, innings summaries (3 highlights) | Done | Async commentary upgrades (`type: "commentary"`), `POST /api/matches/{id}/ask`, `GET /api/matches/{id}/summaries` + `V4__innings_summaries.sql`, strict `NumberGrounder` + offline fallbacks, verified by 17 new mocked-AI tests (`71/71` backend tests pass) |
 
 ---
 
@@ -123,6 +123,13 @@ Returns **all** deliveries for match `{id}` with `seq > since`, ordered by `seq 
 
 - Errors: `400 bad_request` (negative or non-numeric `since`), `404 not_found` (unknown match id)
 
+#### `GET /api/matches/{id}/summaries?cycle=<n>`
+Public innings recaps for match `{id}` (most recent 2 summaries by default, or filtered to `?cycle=<n>`).
+
+- Response (`200 OK`): `{ "matchId": "demo", "summaries": [{ "id": 1, "matchId": "demo", "cycle": 1, "innings": 1, "battingTeam": "Mumbai Strikers", "bowlingTeam": "Bangalore Royals", "runs": 142, "wickets": 6, "overs": "20.0", "summary": "...", "highlights": ["...", "...", "..."], "source": "GEMINI|TEMPLATE", "createdAt": "..." }] }`
+- Also pushed live on `/ws` as `{ "type": "innings_summary", "matchId": "demo", "summary": { ... } }`.
+- Errors: `400 bad_request` (invalid `cycle`), `404 not_found`
+
 #### `WS /ws?matchId=<id>&since=<seq>`
 Public Spring native WebSocket stream for live and replayed deliveries.
 
@@ -156,6 +163,9 @@ Public Spring native WebSocket stream for live and replayed deliveries.
 ```
 
 - Guarantees: emitted only after database commit (`TransactionSynchronization.afterCommit`); reconnects replay all balls with `seq > since` in order before live balls with zero gaps or duplicates even if balls are bowled during replay.
+- Live AI update frames (non-replayable; do not affect ball `seq` handoff):
+  - `{ "type": "commentary", "matchId": "demo", "ballSeq": 42, "commentary": "...", "aiGenerated": true }`
+  - `{ "type": "innings_summary", "matchId": "demo", "summary": { ... } }`
 - Slow/dead client protection: per-session bounded queues (`WS_MAX_QUEUE_MESSAGES`, `WS_MAX_QUEUE_BYTES`, `WS_MAX_PENDING_LIVE_MESSAGES`), transport limits (`WS_SEND_TIME_LIMIT_MS`, `WS_BUFFER_SIZE_LIMIT_BYTES`), virtual-thread per-session drains, raw-session close on stall/overflow, and immediate cleanup on close/error.
 
 #### `GET /api/matches/{id}/chat?limit=<n>`
@@ -180,6 +190,15 @@ Public live prediction leaderboard for match `{id}` (all cycles by default, or f
 - Errors: `400 bad_request` (invalid `cycle`), `404 not_found` (unknown match id)
 
 ### Authenticated Endpoints (FAN or ADMIN)
+
+#### `POST /api/matches/{id}/ask`
+Requires `Authorization: Bearer <JWT>`. Answers questions strictly using stats computed from the database.
+
+- Request: `{ "question": "string (1-250 chars)" }`
+- Response (`200 OK`): `{ "answer": "..." }`
+- Rate limit: `5` questions per `60` seconds per user (`429 rate_limited` + `Retry-After`, checked before calling Gemini).
+- Grounding: Gemini may only select an allowlisted query enum (`MatchStatQuery`) and word the final answer from computed DB facts. Any answer containing a number not present in the computed facts is rejected and replaced by the exact template answer. Out-of-scope questions and prompt injections are refused. Common questions work offline via `LocalQuestionRouter` when Gemini is unavailable.
+- Errors: `400 validation_error` / `bad_request`, `401 unauthorized`, `404 not_found`, `429 rate_limited`
 
 #### `POST /api/matches/{id}/chat`
 Requires `Authorization: Bearer <JWT>`. Posts a fan chat message after rate limiting and content moderation.
@@ -264,8 +283,17 @@ Requires `Authorization: Bearer <ADMIN_JWT>`. Manually triggers and saves one si
    - Built mobile-first `FanChatPanel.tsx` (integrated into `MatchCenter.tsx`) with history loading, live `/ws/chat` streaming with backoff reconnect, loading/empty/error states, sign-in prompt when logged out, character counter, Enter-to-send, moderation/rate-limit feedback, and safe React text rendering.
    - Added mocked-AI tests: `ChatRateLimiterTest` (2), `LocalChatBlocklistTest` (2), `ChatModerationServiceTest` (3), `HttpGeminiModerationClientTest` (3), and `ChatIntegrationTest` (6) covering auth, validation, persistence, `/ws/chat` isolation from `/ws`, `422` non-persistence, Gemini quota fallback, concurrent burst rate limiting, and handshake validation.
    - Verified: `54/54` backend tests pass (`0` failures, `0` errors) and frontend `tsc -b && vite build` succeeds.
+8. **AI Features: Grounded Commentary, Ask & Innings Summaries (Step 13)** —
+   - Added Flyway migration `V4__innings_summaries.sql` (`innings_summaries` table with unique `(match_id, cycle, innings)` constraint) without modifying `V1`–`V3`.
+   - Added `AppAiProperties`, `GeminiTextClient`, `HttpGeminiTextClient` (header `x-goog-api-key`, `system_instruction` + JSON data wrapper, strict timeout, HTTP 429/safety handling), `AiCallBudget` (free-tier RPM + min-interval non-blocking limiter), `AiAskRateLimiter` (atomic per-user sliding window), and `NumberGrounder` (strict numeric verification including comma-grouped numbers, decimals, attached units, and Unicode digits).
+   - Added `CommentaryUpgradeService` wired after commit in `BallSimulatorService` (virtual thread, never delays ball broadcast, saves template immediately, calls Gemini ONLY when viewers are connected and budget allows, sends only that single ball's data, rejects invented numbers, updates DB and broadcasts `type: "commentary"` with `ballSeq`).
+   - Added `MatchStatQuery` allowlist enum, `LocalQuestionRouter` (offline fallback for common questions + unsupported/injection refusal), `MatchStatsService` (all stats computed strictly from DB), `MatchAskService`, and `POST /api/matches/{id}/ask` returning `{"answer":"..."}` (auth required, rate limited, strict grounding check with template fallback).
+   - Added `InningsSummary`, `InningsSummaryRepository`, `InningsSummaryService` (async generation when an innings finishes, idempotent per `(matchId, cycle, innings)`, 3 highlights, strict grounding with `TEMPLATE` fallback, pushed over `/ws` as `type: "innings_summary"`), and public `GET /api/matches/{id}/summaries`.
+   - Extended `BallWebSocketHub` with `publishCommentary` and `publishInningsSummary` via `onLiveUpdate` without touching ball replay `seq` guarantees.
+   - Built mobile-first `InningsSummaryCard.tsx` and `AskMatchPanel.tsx` with loading, empty, error, rate-limit, and sign-in states; wired live `commentary` (with subtle `AI` badge) and `innings_summary` WS updates in `MatchCenter.tsx`.
+   - Added 17 mocked-AI tests: `NumberGrounderTest` (3), `AiCallBudgetTest` (1), `LocalQuestionRouterTest` (2), `CommentaryUpgradeServiceTest` (4), `HttpGeminiTextClientTest` (2), and `AiIntegrationTest` (5) covering auth, rate limiting, invented numbers, prompt injection, offline fallback, unanswerable refusals, viewer-gated WS commentary upgrades, and grounded innings summaries.
+   - Verified: `71/71` backend tests pass (`0` failures, `0` errors) and frontend `tsc -b && vite build` succeeds.
 
 ## Next Steps
 
-1. Optional AI commentary / match insights.
-2. Production deployment & end-to-end smoke checks on PostgreSQL 17 (including `GEMINI_API_KEY` env var on Render).
+1. Production deployment & end-to-end smoke checks on PostgreSQL 17 (including `GEMINI_API_KEY` env var on Render).

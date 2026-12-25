@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchMatches, simulateMatch } from '../api/client';
+import { AskMatchPanel } from './AskMatchPanel';
 import { FanChatPanel } from './FanChatPanel';
+import { InningsSummaryCard } from './InningsSummaryCard';
 import { PredictionsPanel } from './PredictionsPanel';
 import { ApiError, type AuthResponse } from '../types/auth';
+import type {
+  InningsSummaryRecord,
+  WsCommentaryMessage,
+  WsInningsSummaryMessage,
+} from '../types/ai';
 import type {
   BallEvent,
   ConnectionStatus,
@@ -164,6 +171,7 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
   const [lastSeq, setLastSeq] = useState(0);
   const [simulating, setSimulating] = useState(false);
   const [simMessage, setSimMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [liveSummary, setLiveSummary] = useState<InningsSummaryRecord | null>(null);
 
   const matchIdRef = useRef<string | null>(null);
   const lastSeqRef = useRef(0);
@@ -306,10 +314,29 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
 
       ws.onmessage = (event) => {
         if (disposedRef.current || wsRef.current !== ws) return;
-        let parsed: WsBallMessage;
+        let parsed: WsBallMessage | WsCommentaryMessage | WsInningsSummaryMessage;
         try {
-          parsed = JSON.parse(String(event.data)) as WsBallMessage;
+          parsed = JSON.parse(String(event.data)) as
+            | WsBallMessage
+            | WsCommentaryMessage
+            | WsInningsSummaryMessage;
         } catch {
+          return;
+        }
+
+        if (parsed?.type === 'commentary' && Number.isInteger(parsed.ballSeq)) {
+          setBalls((prev) =>
+            prev.map((b) =>
+              b.seq === parsed.ballSeq
+                ? { ...b, commentary: parsed.commentary, aiEnhanced: parsed.aiGenerated }
+                : b,
+            ),
+          );
+          return;
+        }
+
+        if (parsed?.type === 'innings_summary' && parsed.summary) {
+          setLiveSummary(parsed.summary);
           return;
         }
 
@@ -686,6 +713,20 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
         </div>
       </section>
 
+      {/* Innings Recap (AI 3 Highlights) */}
+      <InningsSummaryCard
+        matchId={match.id}
+        currentCycle={sb.cycle}
+        liveSummary={liveSummary}
+      />
+
+      {/* Ask Match AI (DB-grounded Q&A) */}
+      <AskMatchPanel
+        matchId={match.id}
+        auth={auth}
+        onRequestSignIn={onRequestSignIn}
+      />
+
       {/* Predictions & Leaderboard */}
       <PredictionsPanel
         match={match}
@@ -764,7 +805,14 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
                       )}
                     </div>
 
-                    <p className="mt-1 text-sm leading-snug text-slate-200">{ball.commentary}</p>
+                    <p className="mt-1 text-sm leading-snug text-slate-200">
+                      {ball.commentary}
+                      {ball.aiEnhanced && (
+                        <span className="ml-1.5 inline-flex items-center rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-violet-300 ring-1 ring-violet-500/30">
+                          AI
+                        </span>
+                      )}
+                    </p>
 
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
                       <span>C{ball.cycle} · Inn {ball.innings}</span>

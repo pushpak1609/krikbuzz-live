@@ -1,5 +1,8 @@
 package com.krikbuzz.live.ws;
 
+import com.krikbuzz.live.ai.AiDtos.CommentaryWsMessage;
+import com.krikbuzz.live.ai.AiDtos.InningsSummaryDto;
+import com.krikbuzz.live.ai.AiDtos.InningsSummaryWsMessage;
 import com.krikbuzz.live.match.MatchDtos.BallResponse;
 import com.krikbuzz.live.match.MatchDtos.BallWsMessage;
 import com.krikbuzz.live.match.MatchService;
@@ -162,6 +165,70 @@ public class BallWebSocketHub {
         }
     }
 
+    /**
+     * Publishes an async AI commentary upgrade to currently live viewers without
+     * affecting ball replay sequence numbers.
+     */
+    public void publishCommentary(String matchId, int ballSeq, String commentary) {
+        CommentaryWsMessage payload = CommentaryWsMessage.upgraded(matchId, ballSeq, commentary);
+        publishLiveUpdate(matchId, serializeUpdate(payload));
+    }
+
+    /**
+     * Publishes a completed innings AI summary to currently live viewers without
+     * affecting ball replay sequence numbers.
+     */
+    public void publishInningsSummary(String matchId, InningsSummaryDto summary) {
+        InningsSummaryWsMessage payload = InningsSummaryWsMessage.of(matchId, summary);
+        publishLiveUpdate(matchId, serializeUpdate(payload));
+    }
+
+    private void publishLiveUpdate(String matchId, QueuedMessage message) {
+        MatchState state = matchStates.get(matchId);
+        if (state == null) {
+            return;
+        }
+        List<Eviction> evictions = null;
+        long maxSendNanos = properties.sendTimeLimitMs() * 1_000_000L;
+        long nowNanos = System.nanoTime();
+
+        synchronized (state.lock) {
+            if (state.subscribers.isEmpty()) {
+                return;
+            }
+            for (ClientSession client : state.subscribers) {
+                if (client.isSendStalled(nowNanos, maxSendNanos)) {
+                    if (evictions == null) {
+                        evictions = new ArrayList<>();
+                    }
+                    evictions.add(new Eviction(client, CloseStatus.SESSION_NOT_RELIABLE,
+                            "Per-session send time limit exceeded"));
+                    continue;
+                }
+                EnqueueResult result = client.onLiveUpdate(message);
+                switch (result) {
+                    case ENQUEUED -> scheduleDrain(client);
+                    case BUFFERED, IGNORED -> {
+                        // Skipped while replaying or already closed
+                    }
+                    case OVERFLOW -> {
+                        if (evictions == null) {
+                            evictions = new ArrayList<>();
+                        }
+                        evictions.add(new Eviction(client, CloseStatus.POLICY_VIOLATION,
+                                "Slow consumer queue limit exceeded"));
+                    }
+                }
+            }
+        }
+
+        if (evictions != null) {
+            for (Eviction eviction : evictions) {
+                evictAndClose(eviction.client(), eviction.status(), eviction.reason());
+            }
+        }
+    }
+
     public void removeSession(String sessionId, CloseStatus status) {
         ClientSession client = sessionsById.remove(sessionId);
         if (client == null) {
@@ -224,6 +291,12 @@ public class BallWebSocketHub {
         String json = objectMapper.writeValueAsString(payload);
         int bytes = json.getBytes(StandardCharsets.UTF_8).length;
         return new QueuedMessage(ball.seq(), new TextMessage(json), bytes);
+    }
+
+    private QueuedMessage serializeUpdate(Object payload) {
+        String json = objectMapper.writeValueAsString(payload);
+        int bytes = json.getBytes(StandardCharsets.UTF_8).length;
+        return new QueuedMessage(-1, new TextMessage(json), bytes);
     }
 
     private void detachFromMatch(ClientSession client) {
@@ -377,6 +450,18 @@ public class BallWebSocketHub {
                     return EnqueueResult.OVERFLOW;
                 }
                 lastEnqueuedSeq = message.seq();
+                return EnqueueResult.ENQUEUED;
+            }
+        }
+
+        EnqueueResult onLiveUpdate(QueuedMessage message) {
+            synchronized (lock) {
+                if (phase != Phase.LIVE) {
+                    return EnqueueResult.IGNORED;
+                }
+                if (!enqueueLocked(message)) {
+                    return EnqueueResult.OVERFLOW;
+                }
                 return EnqueueResult.ENQUEUED;
             }
         }

@@ -26,6 +26,14 @@ public interface BallRepository extends JpaRepository<Ball, Long> {
     );
 
     @Modifying
+    @Query("UPDATE Ball b SET b.commentary = :commentary WHERE b.matchId = :matchId AND b.seq = :seq")
+    int updateCommentary(
+            @Param("matchId") String matchId,
+            @Param("seq") int seq,
+            @Param("commentary") String commentary
+    );
+
+    @Modifying
     @Query("DELETE FROM Ball b WHERE b.matchId = :matchId AND b.cycle < :minCycleToKeep")
     int deleteOldCycles(@Param("matchId") String matchId, @Param("minCycleToKeep") int minCycleToKeep);
 }

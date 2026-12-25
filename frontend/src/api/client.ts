@@ -6,6 +6,7 @@ import {
   type SimulateResponse,
 } from '../types/auth';
 import type { BallsResponse, MatchesResponse } from '../types/match';
+import type { AskQuestionResponse, InningsSummariesResponse } from '../types/ai';
 import type { ChatHistoryResponse, ChatMessage } from '../types/chat';
 import type {
   LeaderboardResponse,
@@ -137,4 +138,28 @@ export function sendChatMessage(
     },
     body: JSON.stringify({ text }),
   });
+}
+
+export function askMatchQuestion(
+  matchId: string,
+  token: string,
+  question: string,
+): Promise<AskQuestionResponse> {
+  return requestJson<AskQuestionResponse>(`/api/matches/${encodeURIComponent(matchId)}/ask`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ question }),
+  });
+}
+
+export function fetchInningsSummaries(
+  matchId: string,
+  cycle?: number,
+): Promise<InningsSummariesResponse> {
+  const qs = cycle ? `?cycle=${encodeURIComponent(String(cycle))}` : '';
+  return requestJson<InningsSummariesResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/summaries${qs}`,
+  );
 }

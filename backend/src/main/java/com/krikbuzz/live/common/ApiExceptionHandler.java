@@ -1,6 +1,7 @@
 package com.krikbuzz.live.common;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.krikbuzz.live.ai.AiRateLimitException;
 import com.krikbuzz.live.auth.EmailAlreadyExistsException;
 import com.krikbuzz.live.auth.InvalidCredentialsException;
 import com.krikbuzz.live.chat.ChatModerationRejectedException;
@@ -69,6 +70,13 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(ChatRateLimitException.class)
     public ResponseEntity<ApiError> handleRateLimited(ChatRateLimitException ex) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", String.valueOf(ex.getRetryAfterSeconds()))
+                .body(new ApiError("rate_limited", ex.getMessage(), null));
+    }
+
+    @ExceptionHandler(AiRateLimitException.class)
+    public ResponseEntity<ApiError> handleAiRateLimited(AiRateLimitException ex) {
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .header("Retry-After", String.valueOf(ex.getRetryAfterSeconds()))
                 .body(new ApiError("rate_limited", ex.getMessage(), null));

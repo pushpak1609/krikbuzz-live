@@ -1,5 +1,7 @@
 package com.krikbuzz.live.match;
 
+import com.krikbuzz.live.ai.CommentaryUpgradeService;
+import com.krikbuzz.live.ai.InningsSummaryService;
 import com.krikbuzz.live.match.MatchDtos.BallResponse;
 import com.krikbuzz.live.prediction.OverScoringService;
 import com.krikbuzz.live.ws.BallWebSocketHub;
@@ -24,6 +26,8 @@ public class BallSimulatorService {
     private final BallWebSocketHub webSocketHub;
     private final MatchLockRegistry matchLockRegistry;
     private final OverScoringService overScoringService;
+    private final CommentaryUpgradeService commentaryUpgradeService;
+    private final InningsSummaryService inningsSummaryService;
     private final DeliveryGenerator deliveryGenerator = new DeliveryGenerator();
 
     public BallSimulatorService(
@@ -33,7 +37,9 @@ public class BallSimulatorService {
             TransactionTemplate transactionTemplate,
             BallWebSocketHub webSocketHub,
             MatchLockRegistry matchLockRegistry,
-            OverScoringService overScoringService
+            OverScoringService overScoringService,
+            CommentaryUpgradeService commentaryUpgradeService,
+            InningsSummaryService inningsSummaryService
     ) {
         this.matchRepository = matchRepository;
         this.ballRepository = ballRepository;
@@ -42,6 +48,8 @@ public class BallSimulatorService {
         this.webSocketHub = webSocketHub;
         this.matchLockRegistry = matchLockRegistry;
         this.overScoringService = overScoringService;
+        this.commentaryUpgradeService = commentaryUpgradeService;
+        this.inningsSummaryService = inningsSummaryService;
     }
 
     /**
@@ -112,35 +120,30 @@ public class BallSimulatorService {
         match.setLastSeq(nextSeq);
         matchRepository.save(match);
 
-        boolean overFinished = engine.isInningsFinished()
+        boolean inningsFinished = engine.isInningsFinished();
+        boolean overFinished = inningsFinished
                 || (saved.isLegalBall() && engine.getLegalBallsInOver() == 0);
         CompletedOver completedOver = overFinished
                 ? new CompletedOver(saved.getCycle(), saved.getInnings(), saved.getOverNo())
                 : null;
+        CompletedInnings completedInnings = inningsFinished
+                ? new CompletedInnings(saved.getCycle(), saved.getInnings())
+                : null;
 
         BallResponse response = BallResponse.from(saved);
-        publishAfterCommit(matchId, response, completedOver);
+        publishAfterCommit(matchId, response, completedOver, completedInnings);
         return response;
     }
 
-    private void publishAfterCommit(String matchId, BallResponse ball, CompletedOver completedOver) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    webSocketHub.publishBall(matchId, ball);
-                    if (completedOver != null) {
-                        overScoringService.scoreCompletedOverAsync(
-                                matchId,
-                                completedOver.cycle(),
-                                completedOver.innings(),
-                                completedOver.overNo()
-                        );
-                    }
-                }
-            });
-        } else {
+    private void publishAfterCommit(
+            String matchId,
+            BallResponse ball,
+            CompletedOver completedOver,
+            CompletedInnings completedInnings
+    ) {
+        Runnable dispatch = () -> {
             webSocketHub.publishBall(matchId, ball);
+            commentaryUpgradeService.upgradeBallCommentaryAsync(matchId, ball);
             if (completedOver != null) {
                 overScoringService.scoreCompletedOverAsync(
                         matchId,
@@ -149,10 +152,31 @@ public class BallSimulatorService {
                         completedOver.overNo()
                 );
             }
+            if (completedInnings != null) {
+                inningsSummaryService.generateInningsSummaryAsync(
+                        matchId,
+                        completedInnings.cycle(),
+                        completedInnings.innings()
+                );
+            }
+        };
+
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    dispatch.run();
+                }
+            });
+        } else {
+            dispatch.run();
         }
     }
 
     private record CompletedOver(int cycle, int innings, int overNo) {
+    }
+
+    private record CompletedInnings(int cycle, int innings) {
     }
 
     static int minCycleToKeep(int currentCycle, int retainCycles) {

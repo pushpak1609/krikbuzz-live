@@ -2,13 +2,14 @@ package com.krikbuzz.live;
 
 import java.util.TimeZone;
 
+import com.krikbuzz.live.ai.AppAiProperties;
 import com.krikbuzz.live.match.AppSimulatorProperties;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 
 @SpringBootApplication
-@EnableConfigurationProperties(AppSimulatorProperties.class)
+@EnableConfigurationProperties({AppSimulatorProperties.class, AppAiProperties.class})
 public class KrikbuzzLiveApplication {
 
     public static void main(String[] args) {
