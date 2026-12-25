@@ -65,8 +65,10 @@ class BallWebSocketHubTest {
         });
 
         AtomicBoolean slowClosed = new AtomicBoolean(false);
+        CountDownLatch slowSendStarted = new CountDownLatch(1);
         CountDownLatch releaseSlow = new CountDownLatch(1);
         WebSocketSession slow = mockSession("slow", message -> {
+            slowSendStarted.countDown();
             try {
                 releaseSlow.await(5, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
@@ -94,25 +96,28 @@ class BallWebSocketHubTest {
         hub.registerAndReplay(slow, "demo", 0);
         hub.registerAndReplay(failing, "demo", 0);
 
-        // Wait briefly for replay phase to complete.
-        Thread.sleep(60);
+        // Wait deterministically until the slow client is actually blocked inside sendMessage()
+        // so markSendStarted() has definitely executed before we measure sendTimeLimitMs (80ms).
+        hub.publishBall("demo", sampleBall(1));
+        assertThat(slowSendStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        Thread.sleep(150); // Strictly exceeds 80ms send time limit after slow send began
 
         long startNanos = System.nanoTime();
-        hub.publishBall("demo", sampleBall(1));
-        Thread.sleep(150); // Exceeds 80ms send time limit for the slow client
         hub.publishBall("demo", sampleBall(2));
         hub.publishBall("demo", sampleBall(3));
         hub.publishBall("demo", sampleBall(4));
         hub.publishBall("demo", sampleBall(5));
         long publishElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
 
-        // Publisher itself must return fast (only our 150ms sleep + tiny overhead).
+        // Publisher itself must return immediately without waiting on the stalled/failing clients.
         assertThat(publishElapsedMs).isLessThan(1000);
-        assertThat(healthyReceivedAll.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(healthyReceivedAll.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(healthySeqs).containsExactly(1, 2, 3, 4, 5);
 
-        // Both failing and stalled sessions must be evicted and closed.
-        awaitCondition(() -> hub.getActiveSessionCount("demo") == 1, 2000);
+        // Both failing and stalled sessions must be evicted and asynchronously closed.
+        awaitCondition(() -> hub.getActiveSessionCount("demo") == 1, 5000);
+        awaitCondition(failingClosed::get, 5000);
+        awaitCondition(slowClosed::get, 5000);
         assertThat(failingClosed.get()).isTrue();
         assertThat(slowClosed.get()).isTrue();
     }
@@ -158,19 +163,34 @@ class BallWebSocketHubTest {
 
         hub.registerAndReplay(slow, "demo", 0);
         hub.registerAndReplay(healthy, "demo", 0);
-        Thread.sleep(60);
 
+        // Awaiting both slowStarted and healthySeqs==1 proves BOTH sessions exited replay,
+        // slow is blocked inside sendMessage(ball 1), and healthy's queue of max size 2 is empty.
         hub.publishBall("demo", sampleBall(1));
-        assertThat(slowStarted.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(slowStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        awaitCondition(() -> healthySeqs.size() == 1, 5000,
+                () -> "healthy did not receive ball 1: " + healthySeqs);
 
-        // Fill slow client's tiny queue of 2 messages, then push one more to overflow.
+        // Pace publishes on healthy's drain so healthy (which shares maxQueueMessages=2) never
+        // overflows from scheduling jitter, while blocked slow deterministically fills [2, 3] and overflows on 4.
         hub.publishBall("demo", sampleBall(2));
+        awaitCondition(() -> healthySeqs.size() == 2, 5000,
+                () -> "healthy did not receive ball 2: " + healthySeqs);
+
         hub.publishBall("demo", sampleBall(3));
+        awaitCondition(() -> healthySeqs.size() == 3, 5000,
+                () -> "healthy did not receive ball 3: " + healthySeqs);
+
         hub.publishBall("demo", sampleBall(4));
 
-        awaitCondition(() -> hub.getActiveSessionCount("demo") == 1, 2000);
-        awaitCondition(() -> healthySeqs.size() == 4, 2000);
-        awaitCondition(slowClosed::get, 2000);
+        awaitCondition(() -> hub.getActiveSessionCount("demo") == 1, 5000,
+                () -> "active=" + hub.getActiveSessionCount("demo")
+                        + " slowClosed=" + slowClosed.get()
+                        + " healthySeqs=" + healthySeqs);
+        awaitCondition(() -> healthySeqs.size() == 4, 5000,
+                () -> "healthySeqs=" + healthySeqs + " active=" + hub.getActiveSessionCount("demo"));
+        awaitCondition(slowClosed::get, 5000,
+                () -> "slowClosed=" + slowClosed.get() + " active=" + hub.getActiveSessionCount("demo"));
 
         assertThat(slowClosed.get()).isTrue();
         assertThat(healthySeqs).containsExactly(1, 2, 3, 4);
@@ -204,6 +224,14 @@ class BallWebSocketHubTest {
 
     private static void awaitCondition(java.util.function.BooleanSupplier condition, long timeoutMs)
             throws InterruptedException {
+        awaitCondition(condition, timeoutMs, () -> "condition did not become true within " + timeoutMs + "ms");
+    }
+
+    private static void awaitCondition(
+            java.util.function.BooleanSupplier condition,
+            long timeoutMs,
+            java.util.function.Supplier<String> message
+    ) throws InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
             if (condition.getAsBoolean()) {
@@ -211,6 +239,6 @@ class BallWebSocketHubTest {
             }
             Thread.sleep(20);
         }
-        assertThat(condition.getAsBoolean()).isTrue();
+        assertThat(condition.getAsBoolean()).withFailMessage(message.get()).isTrue();
     }
 }

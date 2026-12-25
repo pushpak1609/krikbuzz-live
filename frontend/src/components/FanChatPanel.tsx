@@ -339,6 +339,9 @@ export function FanChatPanel({ matchId, auth, onRequestSignIn }: FanChatPanelPro
         <div
           ref={listRef}
           onScroll={handleListScroll}
+          role="log"
+          aria-label="Chat messages"
+          tabIndex={0}
           className="h-72 overflow-y-auto rounded-xl border border-slate-800/90 bg-slate-950/60 p-3 sm:h-80"
         >
           {loading && messages.length === 0 ? (
@@ -425,8 +428,12 @@ export function FanChatPanel({ matchId, auth, onRequestSignIn }: FanChatPanelPro
         {/* Composer */}
         {auth ? (
           <form onSubmit={(e) => void handleSubmit(e)} className="mt-3 space-y-1.5">
+            <label htmlFor="fan-chat-input" className="sr-only">
+              Chat message
+            </label>
             <div className="flex items-end gap-2">
               <textarea
+                id="fan-chat-input"
                 rows={1}
                 value={draft}
                 maxLength={MAX_MESSAGE_LENGTH}
@@ -442,8 +449,8 @@ export function FanChatPanel({ matchId, auth, onRequestSignIn }: FanChatPanelPro
                   }
                 }}
                 placeholder="Say something about the match…"
-                aria-label="Chat message"
-                className="min-h-[42px] max-h-28 flex-1 resize-none rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 disabled:opacity-60"
+                aria-describedby="fan-chat-help"
+                className="min-h-[42px] max-h-28 min-w-0 flex-1 resize-none rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-base text-white placeholder-slate-500 transition focus:border-emerald-500 disabled:opacity-60 sm:text-sm"
               />
               <button
                 type="submit"
@@ -453,9 +460,9 @@ export function FanChatPanel({ matchId, auth, onRequestSignIn }: FanChatPanelPro
                 {sending ? 'Sending…' : 'Send'}
               </button>
             </div>
-            <div className="flex items-center justify-between text-[11px] text-slate-500">
-              <span>Max 5 messages / 10s · AI moderated</span>
-              <span className="tabular-nums">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span id="fan-chat-help">Max 5 messages / 10s · AI moderated</span>
+              <span className="shrink-0 tabular-nums">
                 {draft.length}/{MAX_MESSAGE_LENGTH}
               </span>
             </div>

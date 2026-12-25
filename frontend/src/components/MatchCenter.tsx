@@ -525,19 +525,33 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
   const sb = match.scoreboard;
   const badge = statusBadge(sb.status);
   const connBadge = connectionBadge(connectionStatus, retryDelaySec);
+  const latestBall = balls[0] ?? null;
+  const scoreAnnouncement =
+    sb.result
+      ? `${sb.result}.`
+      : sb.status === 'INNINGS_BREAK' && sb.target !== null
+        ? `Innings break. ${match.teamTwo} need ${sb.target} runs to win.`
+        : `${sb.battingTeam} ${sb.runs} for ${sb.wickets} in ${sb.overs} overs.${
+            latestBall ? ` Latest ball ${latestBall.overDisplay}: ${latestBall.commentary}` : ''
+          }`;
 
   return (
     <div className="space-y-4">
+      <p className="sr-only" aria-live="polite" aria-atomic="true">
+        {scoreAnnouncement}
+      </p>
+
       {error && (
         <div
           role="alert"
+          aria-live="assertive"
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-sm text-rose-200"
         >
-          <span>Connection issue: {error}</span>
+          <span className="min-w-0 break-words">Connection issue: {error}</span>
           <button
             type="button"
             onClick={handleReconnectNow}
-            className="rounded-lg bg-rose-500/20 px-3 py-1 text-xs font-semibold text-rose-100 ring-1 ring-rose-400/40 hover:bg-rose-500/30"
+            className="shrink-0 rounded-lg bg-rose-500/20 px-3 py-1 text-xs font-semibold text-rose-100 ring-1 ring-rose-400/40 hover:bg-rose-500/30"
           >
             Reconnect
           </button>
@@ -668,12 +682,14 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
               <span className="text-xs font-medium text-slate-400">
                 Over {currentOverBalls[0].over + 1}:
               </span>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-1.5" role="list" aria-label={`Deliveries in over ${currentOverBalls[0].over + 1}`}>
                 {currentOverBalls.map((ball) => {
                   const style = deliveryBadge(ball);
                   return (
                     <span
                       key={ball.seq}
+                      role="listitem"
+                      aria-label={`Over ${ball.overDisplay}: ${ball.commentary}`}
                       title={`${ball.overDisplay} — ${ball.commentary}`}
                       className={`inline-flex h-7 min-w-7 items-center justify-center rounded-full px-2 text-xs font-bold tabular-nums ${style.className}`}
                     >
@@ -701,6 +717,8 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
               </div>
               {simMessage && (
                 <p
+                  role={simMessage.kind === 'error' ? 'alert' : 'status'}
+                  aria-live={simMessage.kind === 'error' ? 'assertive' : 'polite'}
                   className={`w-full text-xs ${
                     simMessage.kind === 'ok' ? 'text-emerald-300' : 'text-rose-300'
                   }`}
@@ -805,7 +823,7 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
                       )}
                     </div>
 
-                    <p className="mt-1 text-sm leading-snug text-slate-200">
+                    <p className="mt-1 break-words text-sm leading-snug text-slate-200">
                       {ball.commentary}
                       {ball.aiEnhanced && (
                         <span className="ml-1.5 inline-flex items-center rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-violet-300 ring-1 ring-violet-500/30">

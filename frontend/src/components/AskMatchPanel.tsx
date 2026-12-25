@@ -118,15 +118,19 @@ export function AskMatchPanel({ matchId, auth, onRequestSignIn }: AskMatchPanelP
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="mt-3 space-y-2">
+          <label htmlFor="ask-match-input" className="sr-only">
+            Ask a question about this match
+          </label>
           <div className="flex gap-2">
             <input
+              id="ask-match-input"
               type="text"
               value={question}
               onChange={(e) => setQuestion(e.target.value.slice(0, MAX_QUESTION_LENGTH))}
               placeholder="Ask e.g. Who scored the most runs?"
               disabled={loading}
-              aria-label="Ask a question about this match"
-              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none disabled:opacity-60"
+              aria-describedby="ask-match-help"
+              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-base text-white placeholder-slate-500 focus:border-sky-500 disabled:opacity-60 sm:text-sm"
             />
             <button
               type="submit"
@@ -136,9 +140,9 @@ export function AskMatchPanel({ matchId, auth, onRequestSignIn }: AskMatchPanelP
               {loading ? 'Asking…' : 'Ask'}
             </button>
           </div>
-          <div className="flex items-center justify-between text-[11px] text-slate-500">
-            <span>Only answers verified by match DB numbers</span>
-            <span className="tabular-nums">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span id="ask-match-help">Only answers verified by match DB numbers</span>
+            <span className="shrink-0 tabular-nums">
               {question.length}/{MAX_QUESTION_LENGTH}
             </span>
           </div>
@@ -182,14 +186,14 @@ export function AskMatchPanel({ matchId, auth, onRequestSignIn }: AskMatchPanelP
         </div>
       ) : (
         history.length > 0 && (
-          <ul className="mt-3 space-y-2.5">
+          <ul aria-live="polite" aria-label="Match answers" className="mt-3 space-y-2.5">
             {history.map((item) => (
               <li
                 key={item.id}
                 className="rounded-xl border border-slate-800 bg-slate-950/70 p-3"
               >
-                <p className="text-xs font-semibold text-sky-300">Q: {item.question}</p>
-                <p className="mt-1 text-sm leading-snug text-slate-100">{item.answer}</p>
+                <p className="break-words text-xs font-semibold text-sky-300">Q: {item.question}</p>
+                <p className="mt-1 break-words text-sm leading-snug text-slate-100">{item.answer}</p>
               </li>
             ))}
           </ul>

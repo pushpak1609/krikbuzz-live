@@ -56,9 +56,12 @@ export function AuthForm({ onAuthenticated }: AuthFormProps) {
       className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/90 p-5 shadow-2xl sm:p-8"
     >
       <header className="text-center">
-        <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
+        <h2
+          id="auth-dialog-title"
+          className="text-2xl font-bold tracking-tight text-white sm:text-3xl"
+        >
           Krikbuzz Live
-        </h1>
+        </h2>
         <p className="mt-1.5 text-sm text-slate-400">
           {mode === 'login'
             ? 'Sign in to follow the match centre'
@@ -69,12 +72,21 @@ export function AuthForm({ onAuthenticated }: AuthFormProps) {
       <div
         role="tablist"
         aria-label="Authentication mode"
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            switchMode(mode === 'login' ? 'signup' : 'login');
+          }
+        }}
         className="mt-6 grid grid-cols-2 rounded-xl bg-slate-950 p-1 ring-1 ring-slate-800"
       >
         <button
           type="button"
           role="tab"
+          id="auth-tab-login"
           aria-selected={mode === 'login'}
+          aria-controls="auth-form-panel"
+          tabIndex={mode === 'login' ? 0 : -1}
           onClick={() => switchMode('login')}
           className={`rounded-lg py-2.5 text-sm font-medium transition ${
             mode === 'login'
@@ -87,7 +99,10 @@ export function AuthForm({ onAuthenticated }: AuthFormProps) {
         <button
           type="button"
           role="tab"
+          id="auth-tab-signup"
           aria-selected={mode === 'signup'}
+          aria-controls="auth-form-panel"
+          tabIndex={mode === 'signup' ? 0 : -1}
           onClick={() => switchMode('signup')}
           className={`rounded-lg py-2.5 text-sm font-medium transition ${
             mode === 'signup'
@@ -102,13 +117,21 @@ export function AuthForm({ onAuthenticated }: AuthFormProps) {
       {error && (
         <div
           role="alert"
+          aria-live="assertive"
           className="mt-5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
         >
           {error}
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
+      <form
+        id="auth-form-panel"
+        role="tabpanel"
+        aria-labelledby={mode === 'login' ? 'auth-tab-login' : 'auth-tab-signup'}
+        onSubmit={handleSubmit}
+        className="mt-6 space-y-4"
+        noValidate
+      >
         {mode === 'signup' && (
           <div>
             <label htmlFor="auth-name" className="block text-sm font-medium text-slate-200">

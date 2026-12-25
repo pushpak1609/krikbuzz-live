@@ -77,6 +77,7 @@ export function InningsSummaryCard({
           type="button"
           onClick={() => void loadSummaries()}
           disabled={loading}
+          aria-label="Refresh innings summaries"
           className="rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
         >
           Refresh
@@ -150,7 +151,7 @@ export function InningsSummaryCard({
                 </span>
               </div>
 
-              <p className="mt-2.5 text-sm leading-snug text-slate-200">{item.summary}</p>
+              <p className="mt-2.5 break-words text-sm leading-snug text-slate-200">{item.summary}</p>
 
               <ol className="mt-3 space-y-1.5">
                 {item.highlights.slice(0, 3).map((highlight, idx) => (
@@ -161,7 +162,7 @@ export function InningsSummaryCard({
                     <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-[10px] font-bold text-emerald-300">
                       {idx + 1}
                     </span>
-                    <span className="min-w-0">{highlight}</span>
+                    <span className="min-w-0 break-words">{highlight}</span>
                   </li>
                 ))}
               </ol>

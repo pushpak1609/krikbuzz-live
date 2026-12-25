@@ -1,14 +1,46 @@
 # Krikbuzz Live
 
-Real-time cricket match centre (project skeleton and database setup).
+Real-time cricket match centre with live WebSocket ball streaming, over-by-over predictions, a live leaderboard, AI-moderated fan chat, and strictly DB-grounded AI commentary, Q&A, and innings recaps.
 
-**Live Demo:** https://krikbuzz-live-vytx.onrender.com
+- **Live Demo:** https://krikbuzz-live-vytx.onrender.com
+- **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md)
+- **Progress & API Details:** [PROGRESS.md](PROGRESS.md)
+
+> [!NOTE]
+> **Cold-Start Note:** The live demo runs on Render's free tier (512 MB Docker container), which spins down after inactivity. The first request after idle can take **~30–60 seconds** to wake up; once loaded, the frontend WebSocket reconnects automatically with exponential backoff.
+
+## Test Fan Login
+
+Use this fan account on the live demo (or create your own account via Sign up):
+
+- **Email:** `demo@krikbuzz.live`
+- **Password:** `DemoFan@123`
+- **Role:** `FAN` (predictions, fan chat, Ask Match AI)
+
+*(Admin credentials are configured solely via environment variables and are never committed or listed here.)*
+
+## Feature Status
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Match centre, scoreboard & mobile UI (down to 360px) | Done | Keyboard focus, ARIA labels/tabs, `aria-live` score & error updates |
+| JWT auth & roles (`FAN` / `ADMIN`) | Done | BCrypt passwords, HS256 JWT, `POST /api/matches/{id}/simulate` is ADMIN-only |
+| Looping T20 ball simulator & cricket rules | Done | 1 ball / 2.5s, wides/no-balls/byes/leg-byes, run-outs, restart recovery |
+| Live WebSocket streaming (`/ws`) | Done | Post-commit broadcast, gap/duplicate-free replay handoff, slow-client eviction |
+| Over predictions & live leaderboard | Done | Atomic over lock (`FOR UPDATE`), async scoring (10 exact / 3 neighbouring / 0 opposite), tie-aware ranking |
+| Fan chat (`/ws/chat`) | Done | Separate socket, rate-limited (5/10s), Gemini moderation (English/Hindi/Hinglish) + local blocklist fallback |
+| Grounded AI commentary (batched) | Done | Viewer-gated 12s batches (max 12 balls), per-ball `NumberGrounder` isolation, template fallback |
+| Ask Match AI (`POST /api/matches/{id}/ask`) | Done | Rate-limited (5/60s), allowlisted DB queries, `NumberGrounder` guard, offline router fallback |
+| Innings summaries (3 highlights) | Done | Async generation + startup/read backfill, idempotent per `(cycle, innings)`, template fallback |
+| Retention pruning & single-container deploy | Done (ops live) | Retains latest `5` ball cycles to keep a 500 MB DB from filling; Render + Supabase ready |
+| Contract tests (`ApiContractTest`) | Done | Verifies status codes, JSON envelopes, field types, and `/ws` + `/ws/chat` message schemas |
 
 ## Stack
 
-- **Database:** PostgreSQL 17 (Docker Compose)
-- **Backend:** Spring Boot 4.2.1, Java 25, Maven Wrapper, Flyway, Spring Data JPA
-- **Frontend:** Vite, React, TypeScript, Tailwind CSS
+- **Database:** PostgreSQL 17 (Docker Compose locally; Supabase session pooler in production)
+- **Backend:** Spring Boot 4.2.1, Java 25, Maven Wrapper, Flyway (`V1`–`V4`), Spring Data JPA, Spring WebSocket
+- **Frontend:** Vite, React 19, TypeScript, Tailwind CSS 4
+- **Optional AI:** Gemini API (`gemini-3.5-flash-lite`) with strict numeric grounding and offline fallbacks
 
 ## Prerequisites
 
@@ -16,7 +48,7 @@ Real-time cricket match centre (project skeleton and database setup).
 - Java 25
 - Node 24
 
-## Getting Started
+## Local Setup
 
 ### 1. Start PostgreSQL
 
@@ -24,19 +56,21 @@ Real-time cricket match centre (project skeleton and database setup).
 docker compose up -d
 ```
 
-Default local credentials:
+Default local database settings:
 - Database: `krikbuzz`
 - User: `krik`
 - Password: `krik_local`
-- Port: `5433` (mapped to container port `5432` to avoid conflicting with local PostgreSQL installations on `5432`)
+- Port: `5433` (mapped to container port `5432` to avoid conflicting with a local Postgres install)
 
 ### 2. Configure Environment Variables
 
-Copy `.env.example` to `.env` and fill in strong values for `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `JWT_SECRET` (at least 32 characters). `.env` is ignored by Git and loaded automatically on startup.
+Copy `.env.example` to `.env` and set your own strong values for `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `JWT_SECRET` (minimum 32 characters). `.env` is ignored by Git and loaded automatically by Spring Boot.
 
 ```powershell
 Copy-Item .env.example .env
 ```
+
+Optional AI settings live in `.env.example` as well (`GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_MS`, `AI_COMMENTARY_*`, `AI_ASK_*`, `AI_SUMMARY_ENABLED`). Leave `GEMINI_API_KEY` blank to run completely offline with local fallbacks.
 
 ### 3. Start the Backend
 
@@ -45,58 +79,7 @@ cd backend
 .\mvnw.cmd spring-boot:run
 ```
 
-The backend runs on `http://localhost:8080`, runs Flyway migrations (`V1__init.sql`, `V2__ball_simulator.sql`, `V3__predictions.sql`, `V4__innings_summaries.sql`) automatically, validates Hibernate mappings (`ddl-auto: validate`), seeds the initial `ADMIN` account and `demo` match if missing, starts the looping ball simulator for `demo` (one delivery every 2.5 seconds), and exposes:
-
-- `GET /api/health` → `{"status":"ok"}` (public)
-- `GET /api/matches` → matches with server-computed scoreboards (public)
-- `GET /api/matches/{id}/balls?since=<seq>` → `{"balls":[...]}` ordered by `seq` (public)
-- `GET /api/matches/{id}/leaderboard` → live prediction leaderboard (public; optional `?cycle=<n>`)
-- `GET /api/matches/{id}/chat?limit=<n>` → recent fan chat history, oldest-first (public; default `50`, max `100`)
-- `GET /api/matches/{id}/summaries` → grounded innings summaries with 3 highlights (public; optional `?cycle=<n>`)
-- `POST /api/auth/signup` → creates a `FAN` account and returns `{token, user}` (public)
-- `POST /api/auth/login` → verifies credentials and returns `{token, user}` (public)
-- `POST /api/matches/{id}/predictions` → submits an over prediction `{innings, over, bucket}` (login required; `over` is 0-based)
-- `GET /api/matches/{id}/predictions` → lists the logged-in user's predictions for the current cycle (login required; optional `?allCycles=true`)
-- `POST /api/matches/{id}/chat` → posts a fan chat message `{text}` (login required; rate-limited to `5` per `10s` per user; AI-moderated for English/Hindi/Hinglish)
-- `POST /api/matches/{id}/ask` → asks a match question `{question}` returning `{"answer":"..."}` (login required; rate-limited to `5` per `60s` per user; DB-computed stats with strict numeric grounding & offline fallback)
-- `POST /api/matches/{id}/simulate` → simulates one delivery (`ADMIN` Bearer JWT required)
-- `WS /ws?matchId=<id>&since=<seq>` → live & replayed ball deliveries plus async `type: "commentary"` and `type: "innings_summary"` updates (public)
-- `WS /ws/chat?matchId=<id>` → live fan chat messages (public, separate from `/ws`)
-
-### Prediction Rules & Scoring
-
-- Allowed run buckets (ordered): `"0-5"`, `"6-10"`, `"11+"`. Runs include batter runs and all extras in that over.
-- Only unstarted overs in the current cycle are open (`over` is 0-based, matching `ball.over`). The first delivery of an over — even a wide or no-ball — locks it atomically with the ball simulator.
-- One prediction per fan per over per cycle (enforced by a database unique constraint; duplicates return `409`).
-- Each over is scored **once** asynchronously after it finishes (or immediately if an innings ends mid-over, using runs scored in the balls bowled in that over):
-  - **10 points** for the exact bucket.
-  - **3 points** for the **next** bucket, defined here as a **neighbouring** bucket (`0-5` ↔ `6-10` ↔ `11+`, distance 1):
-    - If actual is `0-5`, `6-10` scores 3.
-    - If actual is `6-10`, both `0-5` and `11+` score 3.
-    - If actual is `11+`, `6-10` scores 3.
-  - **0 points** for opposite-end buckets (`0-5` vs `11+`).
-
-Database, security, server, and simulator settings can be overridden via environment variables (or `.env`):
-- `PORT` (default: `8080`; set automatically by Render)
-- `DB_URL` (default: `jdbc:postgresql://localhost:5433/krikbuzz`)
-- `DB_USER` (default: `krik`)
-- `DB_PASSWORD` (required; no hardcoded default)
-- `DB_SSLMODE` (default: `prefer`; use `require` for Supabase)
-- `DB_POOL_MAX` (default: `5`), `DB_POOL_MIN_IDLE` (default: `1`)
-- `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`
-- `JWT_SECRET`, `JWT_EXPIRATION_SECONDS`
-- `WS_ALLOWED_ORIGIN_PATTERNS` (default: `*`; set to `https://<your-app>.onrender.com` in production)
-- `SIMULATOR_ENABLED` (default: `true`)
-- `SIMULATOR_MATCH_ID` (default: `demo`)
-- `SIMULATOR_INTERVAL_MS` (default: `2500`)
-- `SIMULATOR_RETAIN_CYCLES` (default: `5`)
-- `GEMINI_API_KEY` (optional; enables Gemini AI moderation for English, Hindi, and Hinglish fan chat; falls back to the local blocklist when unset, timed out, or quota-limited)
-- `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`)
-- `GEMINI_TIMEOUT_MS` (default: `2500`)
-- `CHAT_RATE_LIMIT_MAX_MESSAGES` (default: `5`), `CHAT_RATE_LIMIT_WINDOW_SECONDS` (default: `10`)
-- `AI_COMMENTARY_ENABLED` (default: `true`), `AI_COMMENTARY_MAX_RPM` (default: `5`), `AI_COMMENTARY_MIN_INTERVAL_MS` (default: `10000`), `AI_COMMENTARY_BATCH_INTERVAL_MS` (default: `12000`), `AI_COMMENTARY_MAX_BATCH_SIZE` (default: `12`), `AI_COMMENTARY_MAX_RPD` (default: `350`)
-- `AI_ASK_RATE_LIMIT_MAX` (default: `5`), `AI_ASK_RATE_LIMIT_WINDOW_SECONDS` (default: `60`), `AI_ASK_MAX_QUESTION_LENGTH` (default: `250`)
-- `AI_SUMMARY_ENABLED` (default: `true`)
+Runs on `http://localhost:8080`, applies Flyway migrations (`V1__init.sql` → `V4__innings_summaries.sql`), validates JPA mappings (`ddl-auto: validate`), seeds the `ADMIN` account (from env) and `demo` match if missing, and starts the looping simulator (1 ball / 2.5s).
 
 ### 4. Start the Frontend
 
@@ -106,13 +89,89 @@ npm install
 npm run dev
 ```
 
-Open the URL printed by Vite (typically `http://localhost:5173`). It calls `/api/health`, which Vite proxies to `http://localhost:8080`.
+Open the URL printed by Vite (typically `http://localhost:5173`). Vite proxies `/api` and `/ws` (`ws: true`) to `http://localhost:8080`.
 
-### 5. Docker Build (Single URL for UI, `/api`, and `/ws`)
+### 5. Single-Container Docker Build
 
 ```powershell
 docker build -t krikbuzz-live:local .
 docker run --rm --memory=512m -p 8080:8080 --env-file .env -e DB_URL=jdbc:postgresql://host.docker.internal:5433/krikbuzz krikbuzz-live:local
 ```
 
-For Render free (512 MB, Docker) with Supabase Postgres, use the Supabase **session pooler** connection string (port `5432`, IPv4-compatible) with `?sslmode=require` and set `DB_SSLMODE=require`.
+For Render free (512 MB, Docker) with Supabase Postgres, use the Supabase **session pooler** URL (port `5432`, IPv4-compatible) with `?sslmode=require` and set `DB_SSLMODE=require`.
+
+## Running Tests & Builds
+
+```powershell
+# Backend unit, integration, WebSocket, and contract tests (uses H2 PostgreSQL mode)
+cd backend
+.\mvnw.cmd test
+
+# Frontend type-check and production build
+cd ..\frontend
+npm run build
+
+# Optional: 50-client WebSocket load test against a running backend
+node scripts/ws-load-test.mjs
+```
+
+## API & WebSocket Summary
+
+### Public
+- `GET /api/health` → `{"status":"ok"}`
+- `GET /api/matches` → matches with server-computed scoreboards
+- `GET /api/matches/{id}/balls?since=<seq>` → `{"balls":[...]}` ordered by `seq`
+- `GET /api/matches/{id}/leaderboard` → prediction leaderboard (optional `?cycle=<n>`)
+- `GET /api/matches/{id}/chat?limit=<n>` → recent fan chat history, oldest-first (default `50`, max `100`)
+- `GET /api/matches/{id}/summaries` → grounded innings recaps with 3 highlights (optional `?cycle=<n>`)
+- `POST /api/auth/signup` → creates a `FAN` account (`{token, user}`)
+- `POST /api/auth/login` → verifies credentials (`{token, user}`)
+- `WS /ws?matchId=<id>&since=<seq>` → live & replayed `type: "ball"` deliveries plus `type: "commentary"` and `type: "innings_summary"` frames
+- `WS /ws/chat?matchId=<id>` → live `type: "chat"` frames (isolated from `/ws`)
+
+### Authenticated (`Authorization: Bearer <JWT>`)
+- `POST /api/matches/{id}/predictions` → `{innings, over, bucket}` (`over` is 0-based; buckets `"0-5"`, `"6-10"`, `"11+"`)
+- `GET /api/matches/{id}/predictions` → current user's picks (optional `?allCycles=true`)
+- `POST /api/matches/{id}/chat` → `{text}` (rate-limited `5 / 10s`; AI-moderated English/Hindi/Hinglish)
+- `POST /api/matches/{id}/ask` → `{question}` → `{"answer":"..."}` (rate-limited `5 / 60s`; DB-computed + `NumberGrounder`)
+
+### Admin-Only (`ADMIN` JWT)
+- `POST /api/matches/{id}/simulate` → triggers and persists one simulated delivery
+
+## Prediction Scoring Rules
+
+- Ordered buckets: `"0-5"`, `"6-10"`, `"11+"` (includes batter runs and all extras in the over).
+- Only unstarted overs in the current cycle are open (`over` is 0-based, matching `ball.over`). The first ball of an over — including a wide or no-ball — locks it atomically.
+- One prediction per fan per over per cycle (`409 prediction_exists` on duplicate).
+- Scored once asynchronously when an over completes (or innings ends mid-over):
+  - **10 pts** exact bucket
+  - **3 pts** neighbouring bucket (`0-5` ↔ `6-10` ↔ `11+`)
+  - **0 pts** opposite end (`0-5` vs `11+`)
+
+## Environment Variables
+
+Key variables (full template in [.env.example](.env.example)):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `8080` | HTTP port (set automatically by Render) |
+| `DB_URL` | `jdbc:postgresql://localhost:5433/krikbuzz` | JDBC connection URL |
+| `DB_USER` | `krik` | Postgres username |
+| `DB_PASSWORD` | *(required)* | Postgres password (no hardcoded default) |
+| `DB_SSLMODE` | `prefer` | Use `require` for Supabase |
+| `DB_POOL_MAX` / `DB_POOL_MIN_IDLE` | `5` / `1` | Hikari pool bounds |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME` | *(env required)* | Initial `ADMIN` account seeded on startup |
+| `JWT_SECRET`, `JWT_EXPIRATION_SECONDS` | *(env required)* / `86400` | HS256 signing key (≥ 32 chars) and TTL |
+| `WS_ALLOWED_ORIGIN_PATTERNS` | `*` | Restrict to `https://<app>.onrender.com` in prod |
+| `SIMULATOR_ENABLED`, `SIMULATOR_MATCH_ID`, `SIMULATOR_INTERVAL_MS`, `SIMULATOR_RETAIN_CYCLES` | `true`, `demo`, `2500`, `5` | Ball simulator loop and retention pruning |
+| `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_MS` | *(optional)*, `gemini-3.5-flash-lite`, `2500` | Gemini API config (falls back locally when unset) |
+| `CHAT_RATE_LIMIT_MAX_MESSAGES`, `CHAT_RATE_LIMIT_WINDOW_SECONDS` | `5`, `10` | Per-user chat rate limit |
+| `AI_COMMENTARY_ENABLED`, `AI_COMMENTARY_BATCH_INTERVAL_MS`, `AI_COMMENTARY_MAX_BATCH_SIZE`, `AI_COMMENTARY_MAX_RPM`, `AI_COMMENTARY_MIN_INTERVAL_MS`, `AI_COMMENTARY_MAX_RPD` | `true`, `12000`, `12`, `5`, `10000`, `350` | Batched commentary & free-tier budget controls |
+| `AI_ASK_RATE_LIMIT_MAX`, `AI_ASK_RATE_LIMIT_WINDOW_SECONDS`, `AI_ASK_MAX_QUESTION_LENGTH` | `5`, `60`, `250` | Per-user `/ask` rate limit and question cap |
+| `AI_SUMMARY_ENABLED` | `true` | Enable innings summary generation & backfill |
+
+## Honest AI Usage Log
+
+- **Planning & design:** **Claude** was used for architecture planning, breaking requirements into milestones, reviewing edge cases (WebSocket replay races, atomic over locking, numeric grounding), and drafting technical specifications.
+- **Coding & verification:** **Antigravity with Gemini** was used to write and refactor the Spring Boot backend, Flyway migrations, React/TypeScript frontend, unit/integration/contract tests, Dockerfile, accessibility improvements, and documentation.
+- **Verification discipline:** All generated code was verified by running automated Maven test suites, Vite/TypeScript production builds, Docker 512 MB runtime checks, and WebSocket load tests (`scripts/ws-load-test.mjs`). AI features inside the running app use Gemini (`gemini-3.5-flash-lite`) strictly as a bounded, grounded wording/classification/moderation layer with deterministic offline fallbacks.
