@@ -80,7 +80,7 @@ export function FanChatPanel({ matchId, auth, onRequestSignIn }: FanChatPanelPro
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
 
   const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
+  const [inFlightCount, setInFlightCount] = useState(0);
   const [sendFeedback, setSendFeedback] = useState<{
     kind: 'warning' | 'error';
     text: string;
@@ -257,19 +257,21 @@ export function FanChatPanel({ matchId, auth, onRequestSignIn }: FanChatPanelPro
     }
 
     const trimmed = draft.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed) return;
 
-    setSending(true);
+    // Clear the composer immediately so fans can type and send quickly.
+    setDraft('');
     setSendFeedback(null);
+    setInFlightCount((count) => count + 1);
     try {
       const saved = await sendChatMessage(matchId, auth.token, trimmed);
-      setDraft('');
       setMessages((prev) => mergeMessages(prev, [saved]));
       shouldStickToBottomRef.current = true;
       window.requestAnimationFrame(() => scrollToBottomIfNeeded(true));
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 401) {
+          setDraft((current) => (current ? current : trimmed));
           onRequestSignIn();
         } else if (err.status === 422) {
           setSendFeedback({
@@ -277,21 +279,24 @@ export function FanChatPanel({ matchId, auth, onRequestSignIn }: FanChatPanelPro
             text: err.message || 'Message blocked by moderation and was not posted.',
           });
         } else if (err.status === 429) {
+          setDraft((current) => (current ? current : trimmed));
           setSendFeedback({
             kind: 'warning',
             text: err.message || 'Slow down! Limit is 5 messages per 10 seconds.',
           });
         } else {
+          setDraft((current) => (current ? current : trimmed));
           setSendFeedback({ kind: 'error', text: err.message });
         }
       } else {
+        setDraft((current) => (current ? current : trimmed));
         setSendFeedback({
           kind: 'error',
           text: 'Could not send message. Please try again.',
         });
       }
     } finally {
-      setSending(false);
+      setInFlightCount((count) => Math.max(0, count - 1));
     }
   }
 
@@ -437,7 +442,6 @@ export function FanChatPanel({ matchId, auth, onRequestSignIn }: FanChatPanelPro
                 rows={1}
                 value={draft}
                 maxLength={MAX_MESSAGE_LENGTH}
-                disabled={sending}
                 onChange={(e) => {
                   setDraft(e.target.value);
                   if (sendFeedback) setSendFeedback(null);
@@ -448,16 +452,17 @@ export function FanChatPanel({ matchId, auth, onRequestSignIn }: FanChatPanelPro
                     void handleSubmit(e);
                   }
                 }}
-                placeholder="Say something about the match…"
+                placeholder="Write a message…"
                 aria-describedby="fan-chat-help"
-                className="min-h-[42px] max-h-28 min-w-0 flex-1 resize-none rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-base text-white placeholder-slate-500 transition focus:border-emerald-500 disabled:opacity-60 sm:text-sm"
+                className="min-h-[42px] max-h-28 min-w-0 flex-1 resize-none rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-base text-white placeholder-slate-500 transition focus:border-emerald-500 sm:px-3.5 sm:text-sm"
               />
               <button
                 type="submit"
-                disabled={sending || trimmedLen === 0}
+                disabled={trimmedLen === 0}
+                aria-busy={inFlightCount > 0}
                 className="inline-flex h-[42px] shrink-0 items-center justify-center rounded-xl bg-emerald-500 px-4 text-sm font-bold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {sending ? 'Sending…' : 'Send'}
+                Send
               </button>
             </div>
             <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">

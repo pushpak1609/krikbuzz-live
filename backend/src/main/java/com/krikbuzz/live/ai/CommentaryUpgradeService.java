@@ -50,6 +50,8 @@ public class CommentaryUpgradeService {
             - Respond strictly as JSON matching {"lines": [{"seq": <int>, "commentary": "..."}]}.
             - Return EXACTLY ONE line per input ball, preserving each ball's exact "seq".
             - Write one lively sentence per ball (max 150 characters, no line breaks).
+            - Copy every player name verbatim from that ball's JSON object with exact spelling. Never alter, drop, double, or invent letters in any name.
+            - CRICKET DISMISSAL ACCURACY: On a STUMPED wicket, the wicketkeeper stumps the batter off the bowler's delivery — NEVER say the bowler stumped the batter. On a RUN_OUT, credit the fielding side (not the bowler) for the dismissal.
             - STRICT PER-BALL ISOLATION: For each "seq", use ONLY the fields inside THAT single ball's object. Do NOT reference any other ball in the batch, match totals, streaks, bowling speeds, hit distances, partnerships, or any number not present in that ball's own object.
             """;
 
@@ -300,6 +302,11 @@ public class CommentaryUpgradeService {
                 log.warn("Rejected ungrounded AI commentary for match='{}' seq={}: {}", matchId, seq, line);
                 continue;
             }
+            if (PlayerNameGrounder.hasMisspelledPlayerName(line, ball)) {
+                log.warn("Rejected AI commentary with misspelled player name for match='{}' seq={}: {}",
+                        matchId, seq, line);
+                continue;
+            }
             accepted.put(seq, line);
         }
         return accepted;
@@ -363,6 +370,9 @@ public class CommentaryUpgradeService {
         if (ball.isWicket()) {
             if (ball.wicketType() != null) {
                 facts.put("wicketType", ball.wicketType());
+                if ("STUMPED".equalsIgnoreCase(ball.wicketType())) {
+                    facts.put("stumpedBy", "wicketkeeper");
+                }
             }
             if (ball.dismissedPlayer() != null) {
                 facts.put("dismissedPlayer", ball.dismissedPlayer());

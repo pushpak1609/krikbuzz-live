@@ -164,7 +164,7 @@ Key variables (full template in [.env.example](.env.example)):
 | `JWT_SECRET`, `JWT_EXPIRATION_SECONDS` | *(env required)* / `86400` | HS256 signing key (≥ 32 chars) and TTL |
 | `WS_ALLOWED_ORIGIN_PATTERNS` | `*` | Restrict to `https://<app>.onrender.com` in prod |
 | `SIMULATOR_ENABLED`, `SIMULATOR_MATCH_ID`, `SIMULATOR_INTERVAL_MS`, `SIMULATOR_RETAIN_CYCLES` | `true`, `demo`, `2500`, `5` | Ball simulator loop and retention pruning |
-| `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_MS` | *(optional)*, `gemini-3.5-flash-lite`, `2500` | Gemini API config (falls back locally when unset) |
+| `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_MS`, `CHAT_GEMINI_TIMEOUT_MS` | *(optional)*, `gemini-3.5-flash-lite`, `2500`, `1200` | Gemini API config (chat moderation capped at `1200ms` with local fallback) |
 | `CHAT_RATE_LIMIT_MAX_MESSAGES`, `CHAT_RATE_LIMIT_WINDOW_SECONDS` | `5`, `10` | Per-user chat rate limit |
 | `AI_COMMENTARY_ENABLED`, `AI_COMMENTARY_BATCH_INTERVAL_MS`, `AI_COMMENTARY_MAX_BATCH_SIZE`, `AI_COMMENTARY_MAX_RPM`, `AI_COMMENTARY_MIN_INTERVAL_MS`, `AI_COMMENTARY_MAX_RPD` | `true`, `12000`, `12`, `5`, `10000`, `350` | Batched commentary & free-tier budget controls |
 | `AI_ASK_RATE_LIMIT_MAX`, `AI_ASK_RATE_LIMIT_WINDOW_SECONDS`, `AI_ASK_MAX_QUESTION_LENGTH` | `5`, `60`, `250` | Per-user `/ask` rate limit and question cap |

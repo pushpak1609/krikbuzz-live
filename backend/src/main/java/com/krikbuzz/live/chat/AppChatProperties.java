@@ -28,7 +28,7 @@ public record AppChatProperties(
             maxHistoryLimit = 100;
         }
         if (gemini == null) {
-            gemini = new GeminiProperties("", "gemini-3.5-flash-lite", 2500, "https://generativelanguage.googleapis.com");
+            gemini = new GeminiProperties("", "gemini-3.5-flash-lite", 1200, "https://generativelanguage.googleapis.com");
         }
     }
 
@@ -46,7 +46,7 @@ public record AppChatProperties(
                 model = "gemini-3.5-flash-lite";
             }
             if (timeoutMs <= 0) {
-                timeoutMs = 2500;
+                timeoutMs = 1200;
             }
             if (baseUrl == null || baseUrl.isBlank()) {
                 baseUrl = "https://generativelanguage.googleapis.com";

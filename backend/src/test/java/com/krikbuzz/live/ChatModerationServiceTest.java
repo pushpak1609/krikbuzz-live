@@ -70,4 +70,31 @@ class ChatModerationServiceTest {
         assertThat(service.moderate("Brilliant bowling!").allowed()).isTrue();
         verify(gemini, never()).check(anyString());
     }
+
+    @Test
+    void capsSlowGeminiCallAtTimeoutAndFallsBackToLocalBlocklist() {
+        GeminiModerationClient slowGemini = mock(GeminiModerationClient.class);
+        when(slowGemini.isConfigured()).thenReturn(true);
+        when(slowGemini.check(anyString())).thenAnswer(invocation -> {
+            Thread.sleep(1500);
+            return new ModerationVerdict(true, "too late");
+        });
+
+        ChatModerationService service = new ChatModerationService(slowGemini, blocklist, 150);
+        try {
+            long startMs = System.currentTimeMillis();
+            ModerationOutcome blocked = service.moderate("Abe chutiya");
+            long elapsedMs = System.currentTimeMillis() - startMs;
+
+            assertThat(elapsedMs).isLessThan(700);
+            assertThat(blocked.allowed()).isFalse();
+            assertThat(blocked.source()).isEqualTo(Source.LOCAL_BLOCKLIST);
+
+            ModerationOutcome allowed = service.moderate("Go Mumbai!");
+            assertThat(allowed.allowed()).isTrue();
+            assertThat(allowed.source()).isEqualTo(Source.LOCAL_BLOCKLIST);
+        } finally {
+            service.shutdown();
+        }
+    }
 }

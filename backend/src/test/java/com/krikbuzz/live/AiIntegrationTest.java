@@ -40,6 +40,7 @@ import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -317,11 +318,7 @@ class AiIntegrationTest {
         matchRepository.save(match);
         assertThat(summaryRepository.count()).isZero();
 
-        // Gemini fails -> must fall back cleanly to TEMPLATE and persist once.
-        when(geminiTextClient.generateJson(contains("exactly 3 highlights"), anyString(), anyInt(), anyDouble(), any()))
-                .thenThrow(new GeminiAiException("Gemini quota exceeded (HTTP 429)"));
-
-        // Fire concurrent requests to confirm it is generated once only.
+        // No WebSocket viewers connected -> backfill stores TEMPLATE without calling Gemini.
         List<CompletableFuture<HttpResponse<String>>> futures = new ArrayList<>();
         for (int i = 0; i < 4; i++) {
             futures.add(CompletableFuture.supplyAsync(() -> {
@@ -348,9 +345,46 @@ class AiIntegrationTest {
             assertThat(s.path("highlights")).hasSize(3);
         }
 
-        // Calling startup backfill again must not regenerate or call Gemini again.
+        // Calling startup backfill again must not regenerate or call Gemini.
         inningsSummaryService.backfillAllMatches();
         assertThat(summaryRepository.count()).isEqualTo(1);
+        verify(geminiTextClient, never())
+                .generateJson(contains("exactly 3 highlights"), anyString(), anyInt(), anyDouble(), any());
+    }
+
+    @Test
+    void callsGeminiForInningsSummaryWhenViewerIsConnected() throws Exception {
+        Match match = matchRepository.findById("demo").orElseThrow();
+        match.setCurrentCycle(10);
+        List<Ball> balls = List.of(
+                new Ball("demo", 1, 10, 1, 0, 1, 4, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "FOUR"),
+                new Ball("demo", 2, 10, 1, 0, 2, 6, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "SIX"),
+                new Ball("demo", 3, 10, 1, 0, 3, 4, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "FOUR"),
+                new Ball("demo", 4, 10, 1, 0, 4, 6, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "SIX"),
+                new Ball("demo", 5, 10, 1, 0, 5, 4, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "FOUR"),
+                new Ball("demo", 6, 10, 1, 0, 6, 2, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "TWO"),
+                new Ball("demo", 7, 10, 2, 0, 1, 1, 0, null, true, false, null, "Dev Patel", "Karan Joshi", "Mohammed Das", null, "Single")
+        );
+        ballRepository.saveAll(balls);
+        match.setLastSeq(7);
+        matchRepository.save(match);
+
+        when(geminiTextClient.generateJson(contains("exactly 3 highlights"), anyString(), anyInt(), anyDouble(), any()))
+                .thenReturn("{\"summary\":\"Mumbai Strikers posted 26/0 in 1.0 overs.\",\"highlights\":[\"Rohan Sharma scored 26.\",\"Over 1 produced 26 runs.\",\"Mumbai set a target of 27.\"]}");
+
+        connectBallWs("demo");
+        // Allow WS handshake & registration under match lock to complete.
+        Thread.sleep(100);
+
+        HttpResponse<String> res = get("/api/matches/demo/summaries");
+        assertThat(res.statusCode()).isEqualTo(200);
+        JsonNode list = objectMapper.readTree(res.body()).path("summaries");
+        assertThat(list).hasSize(1);
+        JsonNode s = list.get(0);
+        assertThat(s.path("source").asString()).isEqualTo("GEMINI");
+        assertThat(s.path("summary").asString()).contains("26/0");
+
+        inningsSummaryService.backfillAllMatches();
         verify(geminiTextClient, times(1))
                 .generateJson(contains("exactly 3 highlights"), anyString(), anyInt(), anyDouble(), any());
     }

@@ -232,7 +232,8 @@ public class InningsSummaryService {
         List<String> highlights = facts.templateHighlights();
         String source = "TEMPLATE";
 
-        if (geminiClient.isConfigured()) {
+        boolean hasViewers = webSocketHub.getActiveSessionCount(matchId) > 0;
+        if (hasViewers && geminiClient.isConfigured()) {
             GeneratedSummary ai = tryGenerateWithGemini(matchId, cycle, innings, facts);
             if (ai != null) {
                 summaryText = ai.summary();

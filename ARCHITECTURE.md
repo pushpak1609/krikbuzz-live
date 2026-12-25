@@ -173,12 +173,12 @@ sequenceDiagram
         H->>H: Fast path: transition straight to LIVE (no DB query)
     else Client is behind (e.g., since=42, live=45)
         H->>DB: Async virtual thread: SELECT balls WHERE seq > 42 ORDER BY seq ASC
-        Note over H: Ball 46 commits while DB query runs;<br/>buffered in client.pendingLive
+        Note over H: Ball 46 commits while DB query runs,<br/>buffered in client.pendingLive
         DB-->>H: Returns [43, 44, 45]
         H->>H: finishReplay(): enqueue [43,44,45], sort pendingLive [46],<br/>drop any seq <= lastEnqueuedSeq, switch to LIVE
         H-->>C: Send frames 43, 44, 45, 46 in strict order
     end
-    Note over H,C: Slow/dead clients isolated by bounded sendQueue<br/>(2048 msgs / 2 MB) & sendTimeLimitMs (2000ms);<br/>raw session closed directly on stall/overflow.
+    Note over H,C: Slow/dead clients isolated by bounded sendQueue<br/>(2048 msgs / 2 MB) & sendTimeLimitMs (2000ms),<br/>raw session closed directly on stall/overflow.
 ```
 
 What this guarantees:

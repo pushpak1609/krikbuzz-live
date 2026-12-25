@@ -179,7 +179,7 @@ public class MatchStatsService {
 
         OverLine bestOver = aggregateOvers(innBalls).stream()
                 .max(Comparator.comparingInt(OverLine::runs)
-                        .thenComparingInt(OverLine::overNo).reversed())
+                        .thenComparing(Comparator.comparingInt(OverLine::overNo).reversed()))
                 .orElse(null);
 
         Map<String, Object> facts = new LinkedHashMap<>();
@@ -244,8 +244,11 @@ public class MatchStatsService {
         }
 
         String h1 = topBatter != null
-                ? String.format("Top scorer: %s with %d off %d balls (%d fours, %d sixes).",
-                topBatter.name(), topBatter.runs(), topBatter.balls(), topBatter.fours(), topBatter.sixes())
+                ? String.format("Top scorer: %s with %d off %d %s (%d %s, %d %s).",
+                topBatter.name(), topBatter.runs(), topBatter.balls(),
+                plural(topBatter.balls(), "ball", "balls"),
+                topBatter.fours(), plural(topBatter.fours(), "four", "fours"),
+                topBatter.sixes(), plural(topBatter.sixes(), "six", "sixes"))
                 : String.format("Team total: %d/%d in %s overs.", runs, wickets, overs);
 
         String h2;
@@ -254,18 +257,26 @@ public class MatchStatsService {
                     topBowler.name(), topBowler.wickets(), topBowler.runsConceded(),
                     CricketMatchEngine.formatOvers(topBowler.legalBalls()));
         } else if (bestOver != null) {
-            h2 = String.format("Biggest over: Over %d produced %d runs.",
-                    bestOver.overNo() + 1, bestOver.runs());
+            h2 = String.format("Biggest over: Over %d produced %d %s.",
+                    bestOver.overNo() + 1, bestOver.runs(),
+                    plural(bestOver.runs(), "run", "runs"));
         } else {
-            h2 = String.format("Bowling side conceded %d extras.", extras);
+            h2 = String.format("Bowling side conceded %d %s.", extras,
+                    plural(extras, "extra", "extras"));
         }
 
         String h3;
         if (bestOver != null && topBowler != null && topBowler.wickets() > 0) {
-            h3 = String.format("Boundaries & big over: %d fours and %d sixes; over %d went for %d runs.",
-                    fours, sixes, bestOver.overNo() + 1, bestOver.runs());
+            h3 = String.format("Boundaries & big over: %d %s and %d %s; over %d went for %d %s.",
+                    fours, plural(fours, "four", "fours"),
+                    sixes, plural(sixes, "six", "sixes"),
+                    bestOver.overNo() + 1, bestOver.runs(),
+                    plural(bestOver.runs(), "run", "runs"));
         } else {
-            h3 = String.format("Innings tally: %d fours, %d sixes, and %d extras.", fours, sixes, extras);
+            h3 = String.format("Innings tally: %d %s, %d %s, and %d %s.",
+                    fours, plural(fours, "four", "fours"),
+                    sixes, plural(sixes, "six", "sixes"),
+                    extras, plural(extras, "extra", "extras"));
         }
 
         Set<BigDecimal> allowed = NumberGrounder.collectAllowedNumbers(facts);
@@ -294,8 +305,11 @@ public class MatchStatsService {
 
         LeaderboardEntryResponse first = lb.entries().getFirst();
         String template = String.format(
-                "%s leads the prediction leaderboard with %d points across %d scored predictions (%d exact hits).",
-                first.name(), first.points(), first.predictionsScored(), first.exactHits()
+                "%s leads the prediction leaderboard with %d %s across %d scored %s (%d exact %s).",
+                first.name(),
+                first.points(), plural(first.points(), "point", "points"),
+                first.predictionsScored(), plural(first.predictionsScored(), "prediction", "predictions"),
+                first.exactHits(), plural(first.exactHits(), "hit", "hits")
         );
         return ComputedFacts.grounded(MatchStatQuery.PREDICTIONS_LEADERBOARD, facts, template);
     }
@@ -377,11 +391,17 @@ public class MatchStatsService {
         String template;
         if (leaders.size() == 1) {
             BatterLine b = leaders.getFirst();
-            template = String.format("%s is the top scorer%s with %d runs off %d balls (%d fours, %d sixes, SR %s).",
-                    b.name(), scope, b.runs(), b.balls(), b.fours(), b.sixes(), formatDecimal(b.strikeRate()));
+            template = String.format("%s is the top scorer%s with %d %s off %d %s (%d %s, %d %s, SR %s).",
+                    b.name(), scope,
+                    b.runs(), plural(b.runs(), "run", "runs"),
+                    b.balls(), plural(b.balls(), "ball", "balls"),
+                    b.fours(), plural(b.fours(), "four", "fours"),
+                    b.sixes(), plural(b.sixes(), "six", "sixes"),
+                    formatDecimal(b.strikeRate()));
         } else {
             String names = leaders.stream().map(BatterLine::name).collect(Collectors.joining(" and "));
-            template = String.format("%s are tied as top scorers%s with %d runs each.", names, scope, maxRuns);
+            template = String.format("%s are tied as top scorers%s with %d %s each.",
+                    names, scope, maxRuns, plural(maxRuns, "run", "runs"));
         }
         return ComputedFacts.grounded(MatchStatQuery.TOP_SCORER, facts, template);
     }
@@ -408,8 +428,10 @@ public class MatchStatsService {
         }
         BowlerLine best = leaders.getFirst();
         String template = String.format(
-                "%s leads the bowling%s with %d wickets for %d runs in %s overs (economy %s).",
-                best.name(), scope, best.wickets(), best.runsConceded(),
+                "%s leads the bowling%s with %d %s for %d %s in %s overs (economy %s).",
+                best.name(), scope,
+                best.wickets(), plural(best.wickets(), "wicket", "wickets"),
+                best.runsConceded(), plural(best.runsConceded(), "run", "runs"),
                 CricketMatchEngine.formatOvers(best.legalBalls()), formatDecimal(best.economy())
         );
         return ComputedFacts.grounded(MatchStatQuery.TOP_BOWLER, facts, template);
@@ -490,8 +512,11 @@ public class MatchStatsService {
         facts.put("dotBalls", dots);
 
         String scope = inningsFilter > 0 ? " in innings " + inningsFilter : "";
-        String template = String.format("There have been %d fours and %d sixes (%d boundary runs) plus %d dot balls%s.",
-                fours, sixes, boundaryRuns, dots, scope);
+        String template = String.format("There have been %d %s and %d %s (%d boundary %s) plus %d dot %s%s.",
+                fours, plural(fours, "four", "fours"),
+                sixes, plural(sixes, "six", "sixes"),
+                boundaryRuns, plural(boundaryRuns, "run", "runs"),
+                dots, plural(dots, "ball", "balls"), scope);
         return ComputedFacts.grounded(MatchStatQuery.BOUNDARIES_SUMMARY, facts, template);
     }
 
@@ -518,15 +543,20 @@ public class MatchStatsService {
         facts.put("legByes", legByes);
 
         String scope = inningsFilter > 0 ? " in innings " + inningsFilter : "";
-        String template = String.format("Total extras%s: %d (%d wides, %d no-balls, %d byes, %d leg-byes).",
-                scope, total, wides, noBalls, byes, legByes);
+        String template = String.format("Total extras%s: %d (%d %s, %d %s, %d %s, %d %s).",
+                scope, total,
+                wides, plural(wides, "wide", "wides"),
+                noBalls, plural(noBalls, "no-ball", "no-balls"),
+                byes, plural(byes, "bye", "byes"),
+                legByes, plural(legByes, "leg-bye", "leg-byes"));
         return ComputedFacts.grounded(MatchStatQuery.EXTRAS_BREAKDOWN, facts, template);
     }
 
     private ComputedFacts computeBestOver(List<Ball> scoped, int inningsFilter) {
         List<OverLine> overs = aggregateOvers(scoped);
         OverLine best = overs.stream()
-                .max(Comparator.comparingInt(OverLine::runs).thenComparingInt(OverLine::overNo).reversed())
+                .max(Comparator.comparingInt(OverLine::runs)
+                        .thenComparing(Comparator.comparingInt(OverLine::overNo).reversed()))
                 .orElse(null);
         if (best == null) {
             return ComputedFacts.refusal("No overs have been bowled yet.");
@@ -536,9 +566,11 @@ public class MatchStatsService {
         facts.put("overNumber", best.overNo() + 1);
         facts.put("runs", best.runs());
         facts.put("wickets", best.wickets());
-        String template = String.format("The highest-scoring over%s is innings %d, over %d with %d runs (%d wickets).",
+        String template = String.format("The highest-scoring over%s is innings %d, over %d with %d %s (%d %s).",
                 inningsFilter > 0 ? " in innings " + inningsFilter : "",
-                best.innings(), best.overNo() + 1, best.runs(), best.wickets());
+                best.innings(), best.overNo() + 1,
+                best.runs(), plural(best.runs(), "run", "runs"),
+                best.wickets(), plural(best.wickets(), "wicket", "wickets"));
         return ComputedFacts.grounded(MatchStatQuery.BEST_OVER, facts, template);
     }
 
@@ -555,8 +587,10 @@ public class MatchStatsService {
         facts.put("wickets", wickets);
         facts.put("sequence", sequence);
 
-        String template = String.format("Last %d balls: %s (%d runs, %d wickets).",
-                recent.size(), sequence, totalRuns, wickets);
+        String template = String.format("Last %d %s: %s (%d %s, %d %s).",
+                recent.size(), plural(recent.size(), "ball", "balls"), sequence,
+                totalRuns, plural(totalRuns, "run", "runs"),
+                wickets, plural(wickets, "wicket", "wickets"));
         return ComputedFacts.grounded(MatchStatQuery.RECENT_BALLS, facts, template);
     }
 
@@ -585,8 +619,9 @@ public class MatchStatsService {
                         + " (" + (b.getWicketType() != null ? b.getWicketType() : "OUT")
                         + ", " + b.getOverNo() + "." + b.getBallInOver() + ")")
                 .collect(Collectors.joining("; "));
-        String template = String.format("%d wickets%s: %s%s.",
-                wickets.size(), scope, joined, wickets.size() > 5 ? " (showing latest entries)" : "");
+        String template = String.format("%d %s%s: %s%s.",
+                wickets.size(), plural(wickets.size(), "wicket", "wickets"), scope, joined,
+                wickets.size() > 5 ? " (showing latest entries)" : "");
         return ComputedFacts.grounded(MatchStatQuery.WICKETS_LIST, facts, template);
     }
 
@@ -639,15 +674,20 @@ public class MatchStatsService {
         List<String> parts = new ArrayList<>();
         if (batting != null) {
             facts.put("batting", toBatterMap(batting));
-            parts.add(String.format("batted for %d runs off %d balls (%d fours, %d sixes, SR %s)",
-                    batting.runs(), batting.balls(), batting.fours(), batting.sixes(),
+            parts.add(String.format("batted for %d %s off %d %s (%d %s, %d %s, SR %s)",
+                    batting.runs(), plural(batting.runs(), "run", "runs"),
+                    batting.balls(), plural(batting.balls(), "ball", "balls"),
+                    batting.fours(), plural(batting.fours(), "four", "fours"),
+                    batting.sixes(), plural(batting.sixes(), "six", "sixes"),
                     formatDecimal(batting.strikeRate())));
         }
         if (bowling != null) {
             facts.put("bowling", toBowlerMap(bowling));
-            parts.add(String.format("bowled %s overs, conceding %d runs for %d wickets (economy %s)",
+            parts.add(String.format("bowled %s overs, conceding %d %s for %d %s (economy %s)",
                     CricketMatchEngine.formatOvers(bowling.legalBalls()),
-                    bowling.runsConceded(), bowling.wickets(), formatDecimal(bowling.economy())));
+                    bowling.runsConceded(), plural(bowling.runsConceded(), "run", "runs"),
+                    bowling.wickets(), plural(bowling.wickets(), "wicket", "wickets"),
+                    formatDecimal(bowling.economy())));
         }
         String template = playerName + " has " + String.join(" and ", parts) + ".";
         return ComputedFacts.grounded(MatchStatQuery.PLAYER_STATS, facts, template);
@@ -796,6 +836,10 @@ public class MatchStatsService {
         if ("BYE".equals(b.getExtraType())) return b.getExtras() + "b";
         if ("LEG_BYE".equals(b.getExtraType())) return b.getExtras() + "lb";
         return String.valueOf(b.getRunsScored());
+    }
+
+    private static String plural(long count, String singular, String plural) {
+        return count == 1 ? singular : plural;
     }
 
     private static String formatDecimal(double value) {

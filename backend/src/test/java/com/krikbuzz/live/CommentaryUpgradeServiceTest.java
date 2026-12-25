@@ -227,4 +227,49 @@ class CommentaryUpgradeServiceTest {
             limitedService.shutdown();
         }
     }
+
+    @Test
+    void rejectsMisspelledPlayerNamesAndInstructsModelBowlerDoesNotStump() {
+        BallResponse stumpedBall = new BallResponse(
+                201, 1, 1, 3, 2, "3.2",
+                "Siddharth Kapoor", "Rohan Sharma", "Akash Choudhary",
+                0, 0, null, true, true, "STUMPED", "Siddharth Kapoor",
+                "WICKET! Sharp glovework, Siddharth Kapoor is stumped!",
+                Instant.now()
+        );
+        BallResponse cleanBall = new BallResponse(
+                202, 1, 1, 3, 3, "3.3",
+                "Rohan Sharma", "Dinesh Bhat", "Akash Choudhary",
+                4, 0, null, true, false, null, null,
+                "FOUR!",
+                Instant.now()
+        );
+        service.upgradeBallCommentaryAsync("demo", stumpedBall);
+        service.upgradeBallCommentaryAsync("demo", cleanBall);
+
+        when(geminiClient.generateJson(anyString(), anyString(), anyInt(), anyDouble(), any()))
+                .thenReturn("""
+                        {"lines":[
+                          {"seq":201,"commentary":"Siddhharth Kapoor is stumped by the keeper off Akash Choudhary!"},
+                          {"seq":202,"commentary":"Rohan Sharma drives Akash Choudhary for 4!"}
+                        ]}
+                        """);
+
+        int upgraded = service.flushPending("demo");
+
+        assertThat(upgraded).isEqualTo(1);
+        ArgumentCaptor<String> sysCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> dataCaptor = ArgumentCaptor.forClass(String.class);
+        verify(geminiClient).generateJson(sysCaptor.capture(), dataCaptor.capture(), anyInt(), anyDouble(), any());
+        assertThat(sysCaptor.getValue())
+                .contains("exact spelling")
+                .contains("wicketkeeper stumps the batter")
+                .contains("NEVER say the bowler stumped");
+        assertThat(dataCaptor.getValue()).contains("\"stumpedBy\":\"wicketkeeper\"");
+
+        verify(ballRepository, never()).updateCommentary(eq("demo"), eq(201), anyString());
+        verify(webSocketHub, never()).publishCommentary(eq("demo"), eq(201), anyString());
+        verify(ballRepository).updateCommentary("demo", 202, "Rohan Sharma drives Akash Choudhary for 4!");
+        verify(webSocketHub).publishCommentary("demo", 202, "Rohan Sharma drives Akash Choudhary for 4!");
+    }
 }
