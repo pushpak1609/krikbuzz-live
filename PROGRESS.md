@@ -14,7 +14,7 @@ Tracks project requirements, API contract, completed work, and next steps.
 | M6 | Live Transport | WebSocket push for deliveries (`/ws?matchId=<id>&since=<seq>`, post-commit broadcast, gap/duplicate-free replay handoff, per-session limits, frontend reconnect with backoff) | Done | Verified by `BallWebSocketIntegrationTest`, `BallWebSocketHubTest`, and 50-client load test (`0` missed, `0` duplicates) |
 | M7 | Predictions | Over-by-over user predictions, lock rules, scoring, leaderboard | Next | DB table `predictions` ready in `V1__init.sql` |
 | G1 | Live Chat | Match chat messages persisted & broadcast to connected users | Next | DB table `chat_messages` ready in `V1__init.sql` |
-| G2 | Ops & Capacity | Keep only recent cycles so a 500 MB database never fills up; health check; env-based config | In Progress | Cycle pruning implemented (`SIMULATOR_RETAIN_CYCLES`, default `5`); deployment pending |
+| G2 | Ops & Capacity | Keep only recent cycles so a 500 MB database never fills up; health check; env-based config | In Progress | Cycle pruning implemented (`SIMULATOR_RETAIN_CYCLES`, default `5`); Docker + Render/Supabase prep done |
 | Bonus | AI Features | AI-generated commentary / insights / win-probability assistant | Next | Not implemented yet |
 
 ---
@@ -188,6 +188,11 @@ Requires `Authorization: Bearer <ADMIN_JWT>`. Manually triggers and saves one si
    - Added zero-dependency 50-client load test script `scripts/ws-load-test.mjs` and verified locally:
      - Backend (`ws://localhost:8080/ws`, 50 clients, 10 reconnecting mid-run, 16s): `50/50` connected, `300` msgs (`223..228`), `0` missed, `0` duplicates, `0` out-of-order, delay `min=20.0ms avg=29.2ms p50=24.0ms p95=55.0ms max=55.0ms`, fan-out spread `avg=2.5ms max=4.0ms`.
      - Vite proxy (`ws://localhost:5173/ws`, 5 clients, 2 reconnecting mid-run, 8s): `5/5` connected, `15` msgs (`230..232`), `0` missed, `0` duplicates, `0` out-of-order, delay `min=17.0ms avg=18.1ms max=19.0ms`.
+5. **Render & Supabase Deployment Prep (Step 10)** —
+   - Added multi-stage `Dockerfile` (builds React via `node:24-alpine`, bundles `dist` into Spring Boot `static/` via `eclipse-temurin:25-jdk`, runs non-root on `eclipse-temurin:25-jre-alpine` with low-memory JVM flags for 512 MB containers) and `.dockerignore` (excludes `.env`, `node_modules`, `target`, `.git`).
+   - Updated `application.yml` to honor `PORT` (`${PORT:8080}`), enable `forward-headers-strategy: framework`, bound Tomcat threads (`25` max / `2` min-spare), configure a small Hikari pool (`DB_POOL_MAX=5`, `DB_POOL_MIN_IDLE=1`), support `DB_SSLMODE` (default `prefer`, `require` for Supabase), and remove hardcoded `DB_PASSWORD` fallback.
+   - Permitted public `GET` access to bundled static frontend assets (`/`, `/index.html`, `/assets/**`, icons/fonts/manifest) in `SecurityConfig.java` while keeping all API protections unchanged.
+   - Verified locally under `--memory=512m` with `PORT=18080` against isolated PostgreSQL 17: started in ~7.5s, `~268 MiB / 512 MiB` RAM, `5` JDBC connections, `/` and `/assets/*` served `200`, `ADMIN` login/simulate `200`, unauthorized routes `401`, `/ws` (15 clients, 5 reconnecting) `0` missed / `0` duplicates / `0` out-of-order, and confirmed `sslmode=require` is strictly enforced (not downgraded).
 
 ## Next Steps
 

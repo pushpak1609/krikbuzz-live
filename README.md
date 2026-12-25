@@ -52,12 +52,16 @@ The backend runs on `http://localhost:8080`, runs Flyway migrations (`V1__init.s
 - `POST /api/auth/login` → verifies credentials and returns `{token, user}` (public)
 - `POST /api/matches/{id}/simulate` → simulates one delivery (`ADMIN` Bearer JWT required)
 
-Database, security, and simulator settings can be overridden via environment variables (or `.env`):
+Database, security, server, and simulator settings can be overridden via environment variables (or `.env`):
+- `PORT` (default: `8080`; set automatically by Render)
 - `DB_URL` (default: `jdbc:postgresql://localhost:5433/krikbuzz`)
 - `DB_USER` (default: `krik`)
-- `DB_PASSWORD` (default: `krik_local`)
+- `DB_PASSWORD` (required; no hardcoded default)
+- `DB_SSLMODE` (default: `prefer`; use `require` for Supabase)
+- `DB_POOL_MAX` (default: `5`), `DB_POOL_MIN_IDLE` (default: `1`)
 - `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`
 - `JWT_SECRET`, `JWT_EXPIRATION_SECONDS`
+- `WS_ALLOWED_ORIGIN_PATTERNS` (default: `*`; set to `https://<your-app>.onrender.com` in production)
 - `SIMULATOR_ENABLED` (default: `true`)
 - `SIMULATOR_MATCH_ID` (default: `demo`)
 - `SIMULATOR_INTERVAL_MS` (default: `2500`)
@@ -72,3 +76,12 @@ npm run dev
 ```
 
 Open the URL printed by Vite (typically `http://localhost:5173`). It calls `/api/health`, which Vite proxies to `http://localhost:8080`.
+
+### 5. Docker Build (Single URL for UI, `/api`, and `/ws`)
+
+```powershell
+docker build -t krikbuzz-live:local .
+docker run --rm --memory=512m -p 8080:8080 --env-file .env -e DB_URL=jdbc:postgresql://host.docker.internal:5433/krikbuzz krikbuzz-live:local
+```
+
+For Render free (512 MB, Docker) with Supabase Postgres, use the Supabase **session pooler** connection string (port `5432`, IPv4-compatible) with `?sslmode=require` and set `DB_SSLMODE=require`.

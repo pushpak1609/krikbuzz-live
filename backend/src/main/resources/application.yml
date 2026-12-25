@@ -1,3 +1,11 @@
+server:
+  port: ${PORT:8080}
+  forward-headers-strategy: framework
+  tomcat:
+    threads:
+      max: ${SERVER_TOMCAT_MAX_THREADS:25}
+      min-spare: ${SERVER_TOMCAT_MIN_SPARE_THREADS:2}
+
 spring:
   config:
     import: optional:file:.env[.properties],optional:file:../.env[.properties]
@@ -6,7 +14,15 @@ spring:
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5433/krikbuzz}
     username: ${DB_USER:krik}
-    password: ${DB_PASSWORD:krik_local}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:5}
+      minimum-idle: ${DB_POOL_MIN_IDLE:1}
+      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:20000}
+      idle-timeout: ${DB_IDLE_TIMEOUT_MS:300000}
+      max-lifetime: ${DB_MAX_LIFETIME_MS:1200000}
+      data-source-properties:
+        sslmode: ${DB_SSLMODE:prefer}
   jpa:
     hibernate:
       ddl-auto: validate

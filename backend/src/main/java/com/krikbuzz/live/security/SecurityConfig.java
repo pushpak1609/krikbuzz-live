@@ -46,6 +46,19 @@ public class SecurityConfig {
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET,
+                                "/",
+                                "/index.html",
+                                "/assets/**",
+                                "/favicon.ico",
+                                "/robots.txt",
+                                "/manifest.webmanifest",
+                                "/*.svg",
+                                "/*.png",
+                                "/*.ico",
+                                "/*.webp",
+                                "/*.woff2"
+                        ).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/health").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/matches", "/api/matches/*/balls").permitAll()
                         .requestMatchers(HttpMethod.GET, "/ws").permitAll()

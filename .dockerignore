@@ -1,0 +1,16 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+.idea
+.vscode
+*.log
+*.md
+scripts
+docker-compose.yml
+node_modules
+frontend/node_modules
+frontend/dist
+target
+backend/target
