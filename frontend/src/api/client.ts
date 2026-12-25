@@ -15,7 +15,10 @@ import type {
   PredictionRecord,
 } from '../types/prediction';
 
-async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T> {
+async function requestJsonWithResponse<T>(
+  url: string,
+  options: RequestInit = {},
+): Promise<{ data: T; response: Response }> {
   const response = await fetch(url, {
     ...options,
     headers: {
@@ -44,7 +47,12 @@ async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T
     );
   }
 
-  return parsed as T;
+  return { data: parsed as T, response };
+}
+
+async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const { data } = await requestJsonWithResponse<T>(url, options);
+  return data;
 }
 
 export function checkHealth(): Promise<HealthResponse> {
@@ -53,6 +61,17 @@ export function checkHealth(): Promise<HealthResponse> {
 
 export function fetchMatches(): Promise<MatchesResponse> {
   return requestJson<MatchesResponse>('/api/matches');
+}
+
+export async function fetchMatchesWithMeta(): Promise<{
+  data: MatchesResponse;
+  fromOfflineCache: boolean;
+}> {
+  const { data, response } = await requestJsonWithResponse<MatchesResponse>('/api/matches');
+  return {
+    data,
+    fromOfflineCache: response.headers.get('X-Krikbuzz-Offline-Cache') === 'true',
+  };
 }
 
 export function fetchBallsSince(matchId: string, since: number): Promise<BallsResponse> {

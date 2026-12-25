@@ -1,6 +1,12 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { askMatchQuestion } from '../api/client';
 import { ApiError, type AuthResponse } from '../types/auth';
+import {
+  getSpeechRecognitionConstructor,
+  isSpeechRecognitionSupported,
+  speechErrorMessage,
+  type SpeechRecognitionLike,
+} from '../utils/speechRecognition';
 
 interface AskMatchPanelProps {
   matchId: string;
@@ -28,6 +34,106 @@ export function AskMatchPanel({ matchId, auth, onRequestSignIn }: AskMatchPanelP
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<QaItem[]>([]);
+  const [speechSupported] = useState<boolean>(() => isSpeechRecognitionSupported());
+  const [isListening, setIsListening] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  const stopListening = useCallback((abort = false) => {
+    const active = recognitionRef.current;
+    if (!active) return;
+    recognitionRef.current = null;
+    active.onstart = null;
+    active.onresult = null;
+    active.onerror = null;
+    active.onend = null;
+    try {
+      if (abort) {
+        active.abort();
+      } else {
+        active.stop();
+      }
+    } catch {
+      // Ignore already-stopped recognition errors.
+    }
+    setIsListening(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopListening(true);
+    };
+  }, [stopListening]);
+
+  function handleToggleVoice() {
+    if (isListening) {
+      stopListening(false);
+      return;
+    }
+
+    const SpeechRecognitionCtor = getSpeechRecognitionConstructor();
+    if (!SpeechRecognitionCtor) return;
+
+    setVoiceError(null);
+    setError(null);
+
+    try {
+      const recognition = new SpeechRecognitionCtor();
+      recognition.lang =
+        (typeof navigator !== 'undefined' && navigator.language) || 'en-IN';
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+
+      recognition.onstart = () => {
+        if (recognitionRef.current !== recognition) return;
+        setIsListening(true);
+      };
+
+      recognition.onresult = (event) => {
+        if (recognitionRef.current !== recognition) return;
+        let transcript = '';
+        for (let i = 0; i < event.results.length; i += 1) {
+          const result = event.results[i];
+          if (result && result.length > 0 && result[0]?.transcript) {
+            transcript += result[0].transcript;
+          }
+        }
+        const cleaned = transcript.trim().slice(0, MAX_QUESTION_LENGTH);
+        if (cleaned) {
+          setQuestion(cleaned);
+        }
+      };
+
+      recognition.onerror = (event) => {
+        if (recognitionRef.current !== recognition) return;
+        const message = speechErrorMessage(event.error);
+        if (message) {
+          setVoiceError(message);
+        }
+        recognitionRef.current = null;
+        setIsListening(false);
+      };
+
+      recognition.onend = () => {
+        if (recognitionRef.current !== recognition) return;
+        recognitionRef.current = null;
+        setIsListening(false);
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch (err) {
+      recognitionRef.current = null;
+      setIsListening(false);
+      const isDenied =
+        err instanceof DOMException &&
+        (err.name === 'NotAllowedError' || err.name === 'SecurityError');
+      setVoiceError(
+        speechErrorMessage(isDenied ? 'not-allowed' : 'start-failed'),
+      );
+    }
+  }
 
   async function submitQuestion(text: string) {
     const trimmed = text.trim();
@@ -37,6 +143,8 @@ export function AskMatchPanel({ matchId, auth, onRequestSignIn }: AskMatchPanelP
       return;
     }
 
+    stopListening(false);
+    setVoiceError(null);
     setLoading(true);
     setError(null);
     try {
@@ -126,12 +234,46 @@ export function AskMatchPanel({ matchId, auth, onRequestSignIn }: AskMatchPanelP
               id="ask-match-input"
               type="text"
               value={question}
-              onChange={(e) => setQuestion(e.target.value.slice(0, MAX_QUESTION_LENGTH))}
-              placeholder="Ask e.g. Who scored the most runs?"
+              onChange={(e) => {
+                setQuestion(e.target.value.slice(0, MAX_QUESTION_LENGTH));
+                if (voiceError) setVoiceError(null);
+              }}
+              placeholder={isListening ? 'Listening… speak your question' : 'Ask e.g. Who scored the most runs?'}
               disabled={loading}
               aria-describedby="ask-match-help"
               className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-base text-white placeholder-slate-500 focus:border-sky-500 disabled:opacity-60 sm:text-sm"
             />
+            {speechSupported && (
+              <button
+                type="button"
+                onClick={handleToggleVoice}
+                disabled={loading}
+                aria-label={isListening ? 'Stop voice input' : 'Ask using microphone'}
+                aria-pressed={isListening}
+                title={isListening ? 'Stop listening' : 'Speak your question'}
+                className={`inline-flex shrink-0 items-center justify-center rounded-xl border px-3 py-2 transition disabled:opacity-50 ${
+                  isListening
+                    ? 'animate-pulse border-rose-400/70 bg-rose-500/20 text-rose-200'
+                    : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-sky-500/60 hover:text-sky-200'
+                }`}
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                >
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" x2="12" y1="19" y2="22" />
+                </svg>
+              </button>
+            )}
             <button
               type="submit"
               disabled={loading || !question.trim()}
@@ -141,11 +283,23 @@ export function AskMatchPanel({ matchId, auth, onRequestSignIn }: AskMatchPanelP
             </button>
           </div>
           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-            <span id="ask-match-help">Only answers verified by match DB numbers</span>
+            <span id="ask-match-help" aria-live="polite">
+              {isListening
+                ? 'Listening… tap mic again to stop'
+                : 'Only answers verified by match DB numbers'}
+            </span>
             <span className="shrink-0 tabular-nums">
               {question.length}/{MAX_QUESTION_LENGTH}
             </span>
           </div>
+          {voiceError && (
+            <p
+              role="alert"
+              className="rounded-xl border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200"
+            >
+              {voiceError}
+            </p>
+          )}
         </form>
       )}
 

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchMatches, simulateMatch } from '../api/client';
+import { fetchMatchesWithMeta, simulateMatch } from '../api/client';
+import {
+  formatLastUpdated,
+  loadOfflineSnapshot,
+  saveOfflineSnapshot,
+} from '../utils/offlineSnapshot';
 import { AskMatchPanel } from './AskMatchPanel';
 import { FanChatPanel } from './FanChatPanel';
 import { InningsSummaryCard } from './InningsSummaryCard';
@@ -172,14 +177,50 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
   const [simulating, setSimulating] = useState(false);
   const [simMessage, setSimMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [liveSummary, setLiveSummary] = useState<InningsSummaryRecord | null>(null);
+  const [isOfflineView, setIsOfflineView] = useState(
+    () => typeof navigator !== 'undefined' && navigator.onLine === false,
+  );
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
 
   const matchIdRef = useRef<string | null>(null);
+  const matchRef = useRef<MatchSummary | null>(null);
+  const ballsRef = useRef<BallEvent[]>([]);
+  const lastUpdatedAtRef = useRef<string | null>(null);
   const lastSeqRef = useRef(0);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const scoreboardTimerRef = useRef<number | null>(null);
   const retryAttemptRef = useRef(0);
   const disposedRef = useRef(false);
+
+  const persistSnapshot = useCallback((nextMatch: MatchSummary, nextBalls: BallEvent[]) => {
+    const now = new Date().toISOString();
+    lastUpdatedAtRef.current = now;
+    setLastUpdatedAt(now);
+    saveOfflineSnapshot(nextMatch, nextBalls, now);
+  }, []);
+
+  const applyOfflineSnapshot = useCallback((): boolean => {
+    const snapshot = loadOfflineSnapshot();
+    if (!snapshot) return false;
+    matchIdRef.current = snapshot.match.id;
+    matchRef.current = snapshot.match;
+    setMatch(snapshot.match);
+    if (ballsRef.current.length === 0 && snapshot.balls.length > 0) {
+      ballsRef.current = snapshot.balls;
+      setBalls(snapshot.balls);
+      const maxSeq = snapshot.balls.reduce((acc, b) => Math.max(acc, b.seq), 0);
+      lastSeqRef.current = maxSeq;
+      setLastSeq(maxSeq);
+    }
+    lastUpdatedAtRef.current = snapshot.updatedAt;
+    setLastUpdatedAt(snapshot.updatedAt);
+    setIsOfflineView(true);
+    setError(null);
+    setLoading(false);
+    setConnectionStatus('disconnected');
+    return true;
+  }, []);
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -197,7 +238,7 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
 
   const refreshMatchSummary = useCallback(async (preferredId?: string | null) => {
     try {
-      const matchesRes = await fetchMatches();
+      const { data: matchesRes, fromOfflineCache } = await fetchMatchesWithMeta();
       if (disposedRef.current) return null;
 
       const selected =
@@ -208,12 +249,38 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
 
       if (!selected) {
         matchIdRef.current = null;
+        matchRef.current = null;
+        ballsRef.current = [];
         setMatch(null);
         setBalls([]);
         lastSeqRef.current = 0;
         setLastSeq(0);
+        setIsOfflineView(false);
         setError(null);
         setLoading(false);
+        return null;
+      }
+
+      if (fromOfflineCache) {
+        const snapshot = loadOfflineSnapshot();
+        matchIdRef.current = selected.id;
+        matchRef.current = selected;
+        setMatch(selected);
+        if (ballsRef.current.length === 0 && snapshot?.balls.length) {
+          ballsRef.current = snapshot.balls;
+          setBalls(snapshot.balls);
+          const maxSeq = snapshot.balls.reduce((acc, b) => Math.max(acc, b.seq), 0);
+          lastSeqRef.current = maxSeq;
+          setLastSeq(maxSeq);
+        }
+        if (snapshot?.updatedAt) {
+          lastUpdatedAtRef.current = snapshot.updatedAt;
+          setLastUpdatedAt(snapshot.updatedAt);
+        }
+        setIsOfflineView(true);
+        setError(null);
+        setLoading(false);
+        setConnectionStatus('disconnected');
         return null;
       }
 
@@ -221,23 +288,45 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
       if (selected.lastSeq < lastSeqRef.current) {
         lastSeqRef.current = 0;
         setLastSeq(0);
+        ballsRef.current = [];
         setBalls([]);
       }
 
       matchIdRef.current = selected.id;
+      matchRef.current = selected;
       setMatch(selected);
+      setIsOfflineView(false);
       setError(null);
       setLoading(false);
+      persistSnapshot(selected, ballsRef.current);
       return selected;
     } catch (err) {
       if (disposedRef.current) return null;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (matchRef.current) {
+          setIsOfflineView(true);
+          setError(null);
+          setLoading(false);
+          setConnectionStatus('disconnected');
+          return null;
+        }
+        if (applyOfflineSnapshot()) {
+          return null;
+        }
+      }
+      if (!matchRef.current && applyOfflineSnapshot()) {
+        return null;
+      }
+      if (matchRef.current && lastUpdatedAtRef.current) {
+        setIsOfflineView(true);
+      }
       const message =
         err instanceof Error ? err.message : 'Unable to load match data from the server.';
       setError(message);
       setLoading(false);
       return null;
     }
-  }, []);
+  }, [applyOfflineSnapshot, persistSnapshot]);
 
   const scheduleScoreboardRefresh = useCallback(() => {
     if (scoreboardTimerRef.current !== null) return;
@@ -309,6 +398,7 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
         retryAttemptRef.current = 0;
         setRetryDelaySec(null);
         setConnectionStatus('connected');
+        setIsOfflineView(false);
         setError(null);
       };
 
@@ -325,13 +415,18 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
         }
 
         if (parsed?.type === 'commentary' && Number.isInteger(parsed.ballSeq)) {
-          setBalls((prev) =>
-            prev.map((b) =>
+          setBalls((prev) => {
+            const next = prev.map((b) =>
               b.seq === parsed.ballSeq
                 ? { ...b, commentary: parsed.commentary, aiEnhanced: parsed.aiGenerated }
                 : b,
-            ),
-          );
+            );
+            ballsRef.current = next;
+            if (matchRef.current) {
+              persistSnapshot(matchRef.current, next);
+            }
+            return next;
+          });
           return;
         }
 
@@ -356,7 +451,12 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
           }
           const next = [parsed, ...prev];
           next.sort((a, b) => b.seq - a.seq);
-          return next.slice(0, MAX_DISPLAY_BALLS);
+          const trimmed = next.slice(0, MAX_DISPLAY_BALLS);
+          ballsRef.current = trimmed;
+          if (matchRef.current) {
+            persistSnapshot(matchRef.current, trimmed);
+          }
+          return trimmed;
         });
 
         scheduleScoreboardRefresh();
@@ -364,16 +464,25 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
 
       ws.onerror = () => {
         if (disposedRef.current || wsRef.current !== ws) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setIsOfflineView(true);
+          return;
+        }
         setError('Live stream connection interrupted.');
       };
 
       ws.onclose = () => {
         if (disposedRef.current || wsRef.current !== ws) return;
         wsRef.current = null;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setIsOfflineView(true);
+          setConnectionStatus('disconnected');
+          return;
+        }
         scheduleReconnect(matchId);
       };
     },
-    [clearReconnectTimer, scheduleReconnect, scheduleScoreboardRefresh],
+    [clearReconnectTimer, persistSnapshot, scheduleReconnect, scheduleScoreboardRefresh],
   );
 
   useEffect(() => {
@@ -400,8 +509,52 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
     disposedRef.current = false;
     void bootstrap();
 
+    const handleOffline = () => {
+      if (disposedRef.current) return;
+      clearReconnectTimer();
+      if (wsRef.current) {
+        const current = wsRef.current;
+        wsRef.current = null;
+        current.onopen = null;
+        current.onmessage = null;
+        current.onerror = null;
+        current.onclose = null;
+        current.close();
+      }
+      setIsOfflineView(true);
+      setConnectionStatus('disconnected');
+      if (!matchRef.current) {
+        applyOfflineSnapshot();
+      } else {
+        setError(null);
+      }
+    };
+
+    const handleOnline = () => {
+      if (disposedRef.current) return;
+      setIsOfflineView(false);
+      retryAttemptRef.current = 0;
+      setRetryDelaySec(null);
+      if (matchIdRef.current) {
+        void (async () => {
+          const updated = await refreshMatchSummary(matchIdRef.current);
+          if (disposedRef.current) return;
+          if (updated) {
+            connectWebSocketRef.current(updated.id);
+          }
+        })();
+      } else {
+        void bootstrap();
+      }
+    };
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+
     return () => {
       disposedRef.current = true;
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
       clearReconnectTimer();
       clearScoreboardTimer();
       if (wsRef.current) {
@@ -414,7 +567,7 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
         current.close();
       }
     };
-  }, [bootstrap, clearReconnectTimer, clearScoreboardTimer]);
+  }, [applyOfflineSnapshot, bootstrap, clearReconnectTimer, clearScoreboardTimer, refreshMatchSummary]);
 
   function handleReconnectNow() {
     retryAttemptRef.current = 0;
@@ -524,7 +677,13 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
 
   const sb = match.scoreboard;
   const badge = statusBadge(sb.status);
-  const connBadge = connectionBadge(connectionStatus, retryDelaySec);
+  const connBadge = isOfflineView
+    ? {
+        label: 'Offline',
+        dotClass: 'bg-amber-400',
+        badgeClass: 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30',
+      }
+    : connectionBadge(connectionStatus, retryDelaySec);
   const latestBall = balls[0] ?? null;
   const scoreAnnouncement =
     sb.result
@@ -541,7 +700,33 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
         {scoreAnnouncement}
       </p>
 
-      {error && (
+      {isOfflineView && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="offline-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/35 px-4 py-2.5 text-xs text-amber-200 sm:text-sm"
+        >
+          <span className="flex items-center gap-2 font-medium">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" aria-hidden="true" />
+            <span>
+              Offline, last updated{' '}
+              <span className="font-semibold text-amber-100">
+                {lastUpdatedAt ? formatLastUpdated(lastUpdatedAt) : 'previously'}
+              </span>
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={handleReconnectNow}
+            className="shrink-0 rounded-lg bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-100 ring-1 ring-amber-400/40 transition hover:bg-amber-500/30"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {error && !isOfflineView && (
         <div
           role="alert"
           aria-live="assertive"

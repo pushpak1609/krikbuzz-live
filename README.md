@@ -34,6 +34,8 @@ Use this fan account on the live demo (or create your own account via Sign up):
 | Innings summaries (3 highlights) | Done | Async generation + startup/read backfill, idempotent per `(cycle, innings)`, template fallback |
 | Retention pruning & single-container deploy | Done (ops live) | Retains latest `5` ball cycles to keep a 500 MB DB from filling; Render + Supabase ready |
 | Contract tests (`ApiContractTest`) | Done | Verifies status codes, JSON envelopes, field types, and `/ws` + `/ws/chat` message schemas |
+| PWA & offline last scoreboard | Done | Manifest, PNG/SVG icons, build-versioned service worker (replaces old caches on deploy), `"Offline, last updated"` label; never caches login, chat, or predictions |
+| Voice "Ask the match" | Done | Mic button using the browser Web Speech API that fills the question box; hidden if unsupported and handles denied permission |
 
 ## Stack
 
@@ -107,7 +109,7 @@ For Render free (512 MB, Docker) with Supabase Postgres, use the Supabase **sess
 cd backend
 .\mvnw.cmd test
 
-# Frontend type-check and production build
+# Frontend type-check, production build, and service worker cache versioning
 cd ..\frontend
 npm run build
 

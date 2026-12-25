@@ -16,6 +16,8 @@ Tracks project requirements, API contract, completed work, and next steps.
 | G1 | Live Chat | Match chat messages persisted & broadcast to connected users | Done | Rate-limited (5/10s atomic), Gemini AI moderation (English/Hindi/Hinglish) with local blocklist fallback, separate `/ws/chat`, mobile UI, verified by 16 new chat tests (`54/54` backend tests pass) |
 | G2 | Ops & Capacity | Keep only recent cycles so a 500 MB database never fills up; health check; env-based config | In Progress | Cycle pruning implemented (`SIMULATOR_RETAIN_CYCLES`, default `5`); Docker + Render/Supabase prep done |
 | Bonus | AI Features | Grounded per-ball commentary, `/ask` stats assistant, innings summaries (3 highlights) | Done | Async commentary upgrades (`type: "commentary"`), `POST /api/matches/{id}/ask`, `GET /api/matches/{id}/summaries` + `V4__innings_summaries.sql`, strict `NumberGrounder` + offline fallbacks, verified by 17 new mocked-AI tests (`71/71` backend tests pass) |
+| Bonus | PWA / Offline | Installable manifest, icons, service worker, offline last scoreboard & recent balls, cache replacement on deploy | Done | Strict allowlist `sw.js` (never caches login, chat, predictions, leaderboard, ask, or WS), build-hash versioning via `frontend/scripts/version-sw.mjs`, public Spring Security paths + `no-cache` headers on `/sw.js`, `"Offline, last updated"` snapshot UI |
+| Bonus | Voice Ask | Mic button using browser Web Speech API in Ask Match panel | Done | Fills question box with live transcript, hidden when unsupported, handles denied mic permission and common errors cleanly |
 
 ---
 
@@ -303,6 +305,22 @@ Requires `Authorization: Bearer <ADMIN_JWT>`. Manually triggers and saves one si
      - Enforced strict per-ball isolation: `seq` is excluded from `allowedNumbers`, and every line is grounded strictly against **its own ball's** data (rejecting cross-ball leaks, `seq` leaks, and invented numbers while still applying valid lines in the same batch).
      - Kept template commentary as fallback, never blocks ball broadcasts, skips queueing and clears pending queues when no viewers are connected, and added a rolling 24-hour daily budget cap (`AI_COMMENTARY_MAX_RPD`, default `350`) alongside `AI_COMMENTARY_MAX_RPM` (default `5`) and `AI_COMMENTARY_MIN_INTERVAL_MS` (default `10000`) to reserve quota for `/ask`, chat moderation, and innings summaries.
    - Added unit & integration tests (`AiCallBudgetTest`, `CommentaryUpgradeServiceTest`, `AiIntegrationTest`): `75/75` backend tests pass (`BallWebSocketHubTest` hit one transient timing flake in the first full run and passed `2/2` on immediate re-run), and frontend `tsc -b && vite build` succeeds.
+10. **Bonus: PWA Offline Mode & Voice "Ask the match"** —
+    - **PWA (`manifest.webmanifest`, icons, service worker, offline snapshot):**
+      - Added `frontend/public/manifest.webmanifest`, `frontend/public/favicon.svg`, and generated PNG icons (`icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `apple-touch-icon.png`) under `frontend/public/icons/`, wired in `frontend/index.html`.
+      - Added strict-allowlist `frontend/public/sw.js` that caches only the app shell, static assets, and public `GET /api/matches` + `GET /api/matches/{id}/balls` (never caches login/auth, chat, predictions, leaderboard, ask, admin simulate, health, summaries, WebSockets, non-GET requests, or requests with `Authorization` headers). Marks offline fallback API responses with `X-Krikbuzz-Offline-Cache: true`.
+      - Added zero-dependency `frontend/scripts/version-sw.mjs` wired into `frontend/package.json` `build` script to stamp `dist/sw.js` with a 12-char SHA-256 hash of the built bundle so every deploy creates fresh `krikbuzz-static-<hash>` / `krikbuzz-data-<hash>` caches and purges older `krikbuzz-*` caches on activation.
+      - Added `frontend/src/utils/registerServiceWorker.ts` (production-only registration with `updateViaCache: 'none'`, checks for updates on `online` and tab visibility) and `frontend/src/utils/offlineSnapshot.ts` (stores strictly public match + up to 50 recent balls + `updatedAt` in `localStorage`).
+      - Updated `MatchCenter.tsx` and `client.ts` (`fetchMatchesWithMeta`) to display the last scorecard and recent balls offline with an `"Offline, last updated <time>"` banner, `Offline` status pill, and automatic live recovery when back online.
+      - Updated `SecurityConfig.java` to permit public `GET` access to `/sw.js` and `/icons/**`, and added `PwaStaticHeaderFilter.java` (`Cache-Control: no-cache, no-store, must-revalidate` + `Service-Worker-Allowed: /` on `/sw.js`; `no-cache` on `/`, `/index.html`, `/manifest.webmanifest`).
+    - **Voice "Ask the match":**
+      - Added typed helper `frontend/src/utils/speechRecognition.ts` wrapping `SpeechRecognition` / `webkitSpeechRecognition` with user-friendly error mapping (denied permission, missing mic, no speech, network).
+      - Added a mic button in `AskMatchPanel.tsx` that fills the question box with live speech transcript (without auto-submitting), hides completely when unsupported by the browser, toggles cleanly with pulsing state + `aria-pressed`/`aria-live`, handles denied permissions inline, and aborts cleanly on unmount.
+    - **Verification:**
+      - Added `PwaSecurityAndHeadersTest` (3 tests confirming public access to PWA paths, cache-revalidation headers, and protected endpoint guards).
+      - Full backend Maven suite: `92/92` tests pass (`0` failures, `0` errors).
+      - Frontend `npm run build` (`tsc -b && vite build && node scripts/version-sw.mjs`): succeeded, stamped `dist/sw.js` with `516c1174c4c2`.
+      - Simulated Service Worker verification (`manifest.webmanifest`, icon existence, old cache deletion, allowlist/denylist rules, `Authorization`/`Set-Cookie`/`no-store` bypass, and offline fallback header): all assertions passed.
 
 ## Next Steps
 

@@ -50,6 +50,8 @@ public class SecurityConfig {
                                 "/",
                                 "/index.html",
                                 "/assets/**",
+                                "/icons/**",
+                                "/sw.js",
                                 "/favicon.ico",
                                 "/robots.txt",
                                 "/manifest.webmanifest",
