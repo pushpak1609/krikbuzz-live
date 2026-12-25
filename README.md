@@ -94,7 +94,7 @@ Database, security, server, and simulator settings can be overridden via environ
 - `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`)
 - `GEMINI_TIMEOUT_MS` (default: `2500`)
 - `CHAT_RATE_LIMIT_MAX_MESSAGES` (default: `5`), `CHAT_RATE_LIMIT_WINDOW_SECONDS` (default: `10`)
-- `AI_COMMENTARY_ENABLED` (default: `true`), `AI_COMMENTARY_MAX_RPM` (default: `10`), `AI_COMMENTARY_MIN_INTERVAL_MS` (default: `4000`)
+- `AI_COMMENTARY_ENABLED` (default: `true`), `AI_COMMENTARY_MAX_RPM` (default: `5`), `AI_COMMENTARY_MIN_INTERVAL_MS` (default: `10000`), `AI_COMMENTARY_BATCH_INTERVAL_MS` (default: `12000`), `AI_COMMENTARY_MAX_BATCH_SIZE` (default: `12`), `AI_COMMENTARY_MAX_RPD` (default: `350`)
 - `AI_ASK_RATE_LIMIT_MAX` (default: `5`), `AI_ASK_RATE_LIMIT_WINDOW_SECONDS` (default: `60`), `AI_ASK_MAX_QUESTION_LENGTH` (default: `250`)
 - `AI_SUMMARY_ENABLED` (default: `true`)
 

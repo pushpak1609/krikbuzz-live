@@ -3,6 +3,7 @@ package com.krikbuzz.live;
 import com.krikbuzz.live.ai.GeminiTextClient;
 import com.krikbuzz.live.ai.HttpGeminiTextClient.GeminiAiException;
 import com.krikbuzz.live.ai.InningsSummaryRepository;
+import com.krikbuzz.live.ai.InningsSummaryService;
 import com.krikbuzz.live.match.Ball;
 import com.krikbuzz.live.match.BallRepository;
 import com.krikbuzz.live.match.BallSimulatorService;
@@ -40,6 +41,8 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -60,6 +63,9 @@ class AiIntegrationTest {
 
     @Autowired
     private InningsSummaryRepository summaryRepository;
+
+    @Autowired
+    private InningsSummaryService inningsSummaryService;
 
     @Autowired
     private UserRepository userRepository;
@@ -233,10 +239,22 @@ class AiIntegrationTest {
         assertThat(empty.statusCode()).isEqualTo(200);
         assertThat(objectMapper.readTree(empty.body()).path("summaries")).isEmpty();
 
-        // Mock commentary upgrade (uses no invented numbers!) and innings summary with an invented number
-        // so we prove the innings summary falls back to TEMPLATE with 3 highlights.
-        when(geminiTextClient.generateJson(contains("single live line of commentary"), anyString(), anyInt(), anyDouble(), any()))
-                .thenReturn("{\"commentary\":\"AI upgraded call for this delivery!\"}");
+        // Mock batched commentary upgrade (returns one line per input seq, no invented numbers)
+        // and innings summary with an invented number so we prove it falls back to TEMPLATE with 3 highlights.
+        when(geminiTextClient.generateJson(contains("batch of individual balls"), anyString(), anyInt(), anyDouble(), any()))
+                .thenAnswer(invocation -> {
+                    String dataJson = invocation.getArgument(1, String.class);
+                    JsonNode ballsNode = objectMapper.readTree(dataJson).path("balls");
+                    StringBuilder lines = new StringBuilder("{\"lines\":[");
+                    for (int i = 0; i < ballsNode.size(); i++) {
+                        if (i > 0) lines.append(',');
+                        int seq = ballsNode.get(i).path("seq").asInt();
+                        lines.append("{\"seq\":").append(seq)
+                                .append(",\"commentary\":\"AI upgraded call for this delivery!\"}");
+                    }
+                    lines.append("]}");
+                    return lines.toString();
+                });
         when(geminiTextClient.generateJson(contains("exactly 3 highlights"), anyString(), anyInt(), anyDouble(), any()))
                 .thenReturn("{\"summary\":\"Scored 888 runs!\",\"highlights\":[\"H1\",\"H2\",\"H3\"]}");
 
@@ -252,7 +270,7 @@ class AiIntegrationTest {
             Thread.sleep(60);
         }
 
-        // Wait for async commentary upgrade and innings summary.
+        // Wait for async batched commentary upgrade and innings summary.
         boolean gotCommentary = awaitCondition(() ->
                 viewer.messages.stream().anyMatch(m -> "commentary".equals(m.path("type").asString())), 4000);
         assertThat(gotCommentary).isTrue();
@@ -275,6 +293,66 @@ class AiIntegrationTest {
         assertThat(s.path("source").asString()).isEqualTo("TEMPLATE"); // rejected invented 888!
         assertThat(s.path("summary").asString()).doesNotContain("888");
         assertThat(s.path("highlights")).hasSize(3);
+    }
+
+    @Test
+    void backfillsMissingInningsSummaryOnceWhenCycleIsAlreadyInInningsTwo() throws Exception {
+        // Reproduce live bug: match is on cycle 9 in innings 2, innings 1 finished, but innings_summaries is empty.
+        Match match = matchRepository.findById("demo").orElseThrow();
+        match.setCurrentCycle(9);
+        List<Ball> balls = List.of(
+                // Innings 1 completed (1 over = 6 legal balls, total 26/0)
+                new Ball("demo", 1, 9, 1, 0, 1, 4, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "FOUR"),
+                new Ball("demo", 2, 9, 1, 0, 2, 6, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "SIX"),
+                new Ball("demo", 3, 9, 1, 0, 3, 4, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "FOUR"),
+                new Ball("demo", 4, 9, 1, 0, 4, 6, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "SIX"),
+                new Ball("demo", 5, 9, 1, 0, 5, 4, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "FOUR"),
+                new Ball("demo", 6, 9, 1, 0, 6, 2, 0, null, true, false, null, "Rohan Sharma", "Aarav Mehta", "Varun Iyer", null, "TWO"),
+                // Innings 2 already underway
+                new Ball("demo", 7, 9, 2, 0, 1, 1, 0, null, true, false, null, "Dev Patel", "Karan Joshi", "Mohammed Das", null, "Single"),
+                new Ball("demo", 8, 9, 2, 0, 2, 4, 0, null, true, false, null, "Karan Joshi", "Dev Patel", "Mohammed Das", null, "FOUR")
+        );
+        ballRepository.saveAll(balls);
+        match.setLastSeq(8);
+        matchRepository.save(match);
+        assertThat(summaryRepository.count()).isZero();
+
+        // Gemini fails -> must fall back cleanly to TEMPLATE and persist once.
+        when(geminiTextClient.generateJson(contains("exactly 3 highlights"), anyString(), anyInt(), anyDouble(), any()))
+                .thenThrow(new GeminiAiException("Gemini quota exceeded (HTTP 429)"));
+
+        // Fire concurrent requests to confirm it is generated once only.
+        List<CompletableFuture<HttpResponse<String>>> futures = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            futures.add(CompletableFuture.supplyAsync(() -> {
+                try {
+                    return get("/api/matches/demo/summaries");
+                } catch (Exception ex) {
+                    throw new RuntimeException(ex);
+                }
+            }));
+        }
+        CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).get(10, TimeUnit.SECONDS);
+
+        for (CompletableFuture<HttpResponse<String>> future : futures) {
+            HttpResponse<String> res = future.get();
+            assertThat(res.statusCode()).isEqualTo(200);
+            JsonNode list = objectMapper.readTree(res.body()).path("summaries");
+            assertThat(list).hasSize(1);
+            JsonNode s = list.get(0);
+            assertThat(s.path("cycle").asInt()).isEqualTo(9);
+            assertThat(s.path("innings").asInt()).isEqualTo(1);
+            assertThat(s.path("runs").asInt()).isEqualTo(26);
+            assertThat(s.path("wickets").asInt()).isZero();
+            assertThat(s.path("source").asString()).isEqualTo("TEMPLATE");
+            assertThat(s.path("highlights")).hasSize(3);
+        }
+
+        // Calling startup backfill again must not regenerate or call Gemini again.
+        inningsSummaryService.backfillAllMatches();
+        assertThat(summaryRepository.count()).isEqualTo(1);
+        verify(geminiTextClient, times(1))
+                .generateJson(contains("exactly 3 highlights"), anyString(), anyInt(), anyDouble(), any());
     }
 
     private RecordingWsClient connectBallWs(String matchId) throws Exception {

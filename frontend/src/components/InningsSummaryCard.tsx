@@ -48,6 +48,9 @@ export function InningsSummaryCard({
 
   useEffect(() => {
     setSummaries([]);
+  }, [matchId]);
+
+  useEffect(() => {
     void loadSummaries();
   }, [loadSummaries, currentCycle]);
 

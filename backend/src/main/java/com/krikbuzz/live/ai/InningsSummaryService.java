@@ -3,6 +3,11 @@ package com.krikbuzz.live.ai;
 import com.krikbuzz.live.ai.AiDtos.InningsSummariesResponse;
 import com.krikbuzz.live.ai.AiDtos.InningsSummaryDto;
 import com.krikbuzz.live.ai.MatchStatsService.InningsComputedFacts;
+import com.krikbuzz.live.match.Ball;
+import com.krikbuzz.live.match.BallRepository;
+import com.krikbuzz.live.match.CricketMatchEngine;
+import com.krikbuzz.live.match.Match;
+import com.krikbuzz.live.match.MatchDtos.ScoreboardResponse;
 import com.krikbuzz.live.match.MatchNotFoundException;
 import com.krikbuzz.live.match.MatchRepository;
 import com.krikbuzz.live.ws.BallWebSocketHub;
@@ -11,7 +16,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -21,9 +25,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 /**
  * Generates, grounds, stores, and broadcasts a concise innings summary with 3 highlights
@@ -63,17 +70,20 @@ public class InningsSummaryService {
 
     private final AppAiProperties properties;
     private final MatchRepository matchRepository;
+    private final BallRepository ballRepository;
     private final InningsSummaryRepository summaryRepository;
     private final MatchStatsService statsService;
     private final GeminiTextClient geminiClient;
     private final BallWebSocketHub webSocketHub;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
+    private final ConcurrentHashMap<SummaryKey, KeyLock> generationLocks = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     public InningsSummaryService(
             AppAiProperties properties,
             MatchRepository matchRepository,
+            BallRepository ballRepository,
             InningsSummaryRepository summaryRepository,
             MatchStatsService statsService,
             GeminiTextClient geminiClient,
@@ -83,6 +93,7 @@ public class InningsSummaryService {
     ) {
         this.properties = properties;
         this.matchRepository = matchRepository;
+        this.ballRepository = ballRepository;
         this.summaryRepository = summaryRepository;
         this.statsService = statsService;
         this.geminiClient = geminiClient;
@@ -91,10 +102,11 @@ public class InningsSummaryService {
         this.objectMapper = objectMapper;
     }
 
-    @Transactional(readOnly = true)
     public InningsSummariesResponse getSummaries(String matchId, Integer cycle) {
-        if (!matchRepository.existsById(matchId)) {
-            throw new MatchNotFoundException(matchId);
+        Match match = matchRepository.findById(matchId)
+                .orElseThrow(() -> new MatchNotFoundException(matchId));
+        if (properties.summary().enabled()) {
+            ensureMissingSummaries(match, cycle);
         }
         List<InningsSummary> entities = (cycle != null)
                 ? summaryRepository.findByMatchIdAndCycleOrderByInningsDesc(matchId, cycle)
@@ -103,6 +115,86 @@ public class InningsSummaryService {
                 matchId,
                 entities.stream().map(InningsSummaryDto::from).toList()
         );
+    }
+
+    public CompletableFuture<Void> backfillMissingSummariesAsync() {
+        if (!properties.summary().enabled()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return CompletableFuture.runAsync(this::backfillAllMatches, executor);
+    }
+
+    public void backfillAllMatches() {
+        if (!properties.summary().enabled()) {
+            return;
+        }
+        for (Match match : matchRepository.findAllByOrderByIdAsc()) {
+            try {
+                ensureMissingSummaries(match, null);
+            } catch (Exception ex) {
+                log.warn("Startup innings summary backfill failed for match='{}': {}",
+                        match.getId(), ex.getMessage());
+            }
+        }
+    }
+
+    private void ensureMissingSummaries(Match match, Integer cycleFilter) {
+        String matchId = match.getId();
+        List<Integer> cyclesToCheck;
+        if (cycleFilter != null) {
+            cyclesToCheck = List.of(cycleFilter);
+        } else {
+            cyclesToCheck = ballRepository.findDistinctCyclesByMatchIdOrderByCycleDesc(matchId);
+            if (cyclesToCheck.isEmpty()) {
+                return;
+            }
+        }
+
+        int finishedFound = 0;
+        for (Integer cycle : cyclesToCheck) {
+            List<Ball> cycleBalls = ballRepository.findByMatchIdAndCycleOrderBySeqAsc(matchId, cycle);
+            if (cycleBalls.isEmpty()) {
+                continue;
+            }
+            CricketMatchEngine engine = CricketMatchEngine.replay(
+                    match.getTeamOne(),
+                    match.getTeamTwo(),
+                    match.getTotalOvers(),
+                    cycle,
+                    cycleBalls
+            );
+            ScoreboardResponse sb = engine.toScoreboard(cycleBalls.getLast().getSeq());
+
+            boolean hasInn1Balls = cycleBalls.stream().anyMatch(b -> b.getInnings() == 1);
+            boolean hasInn2Balls = cycleBalls.stream().anyMatch(b -> b.getInnings() == 2);
+
+            if (sb.secondInnings() != null && hasInn2Balls) {
+                ensureGenerated(matchId, cycle, 2);
+                finishedFound++;
+            }
+            if (sb.firstInnings() != null && hasInn1Balls) {
+                ensureGenerated(matchId, cycle, 1);
+                finishedFound++;
+            }
+
+            if (cycleFilter == null && finishedFound >= 2) {
+                break;
+            }
+        }
+    }
+
+    private void ensureGenerated(String matchId, int cycle, int innings) {
+        if (summaryRepository.existsByMatchIdAndCycleAndInnings(matchId, cycle, innings)) {
+            return;
+        }
+        try {
+            log.info("Backfilling missing innings summary for match='{}' cycle={} innings={}",
+                    matchId, cycle, innings);
+            generateAndStore(matchId, cycle, innings);
+        } catch (Exception ex) {
+            log.warn("Failed to backfill innings summary for match='{}' cycle={} innings={}: {}",
+                    matchId, cycle, innings, ex.getMessage());
+        }
     }
 
     public CompletableFuture<Optional<InningsSummaryDto>> generateInningsSummaryAsync(
@@ -125,6 +217,11 @@ public class InningsSummaryService {
     }
 
     public InningsSummaryDto generateAndStore(String matchId, int cycle, int innings) {
+        SummaryKey key = new SummaryKey(matchId, cycle, innings);
+        return withKeyLock(key, () -> generateAndStoreLocked(matchId, cycle, innings));
+    }
+
+    private InningsSummaryDto generateAndStoreLocked(String matchId, int cycle, int innings) {
         Optional<InningsSummary> existing = summaryRepository.findByMatchIdAndCycleAndInnings(matchId, cycle, innings);
         if (existing.isPresent()) {
             return InningsSummaryDto.from(existing.get());
@@ -177,6 +274,26 @@ public class InningsSummaryService {
         return dto;
     }
 
+    private <T> T withKeyLock(SummaryKey key, Supplier<T> action) {
+        KeyLock entry = generationLocks.compute(key, (k, existing) -> {
+            KeyLock lock = existing != null ? existing : new KeyLock();
+            lock.refs++;
+            return lock;
+        });
+        entry.lock.lock();
+        try {
+            return action.get();
+        } finally {
+            entry.lock.unlock();
+            generationLocks.compute(key, (k, existing) -> {
+                if (existing != null && --existing.refs == 0) {
+                    return null;
+                }
+                return existing;
+            });
+        }
+    }
+
     private GeneratedSummary tryGenerateWithGemini(
             String matchId,
             int cycle,
@@ -204,7 +321,7 @@ public class InningsSummaryService {
             }
             return parsed;
         } catch (Exception ex) {
-            log.debug("Gemini innings summary failed for match='{}' cycle={} innings={}: {}",
+            log.warn("Gemini innings summary failed for match='{}' cycle={} innings={}, falling back to template: {}",
                     matchId, cycle, innings, ex.getMessage());
             return null;
         }
@@ -245,6 +362,14 @@ public class InningsSummaryService {
             return trimmed.substring(0, maxLen - 3).trim() + "...";
         }
         return trimmed;
+    }
+
+    private record SummaryKey(String matchId, int cycle, int innings) {
+    }
+
+    private static final class KeyLock {
+        final ReentrantLock lock = new ReentrantLock();
+        int refs = 0;
     }
 
     private record GeneratedSummary(String summary, List<String> highlights) {

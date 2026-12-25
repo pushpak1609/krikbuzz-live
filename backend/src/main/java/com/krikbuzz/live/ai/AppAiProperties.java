@@ -11,7 +11,7 @@ public record AppAiProperties(
 ) {
     public AppAiProperties {
         if (commentary == null) {
-            commentary = new CommentaryProperties(true, 10, 4000);
+            commentary = new CommentaryProperties(true, 5, 10000, 12000, 12, 350);
         }
         if (ask == null) {
             ask = new AskProperties(5, 60, 250);
@@ -27,14 +27,26 @@ public record AppAiProperties(
     public record CommentaryProperties(
             boolean enabled,
             int maxCallsPerMinute,
-            long minIntervalMs
+            long minIntervalMs,
+            long batchIntervalMs,
+            int maxBatchSize,
+            int maxCallsPerDay
     ) {
         public CommentaryProperties {
             if (maxCallsPerMinute <= 0) {
-                maxCallsPerMinute = 10;
+                maxCallsPerMinute = 5;
             }
             if (minIntervalMs < 0) {
                 minIntervalMs = 0;
+            }
+            if (batchIntervalMs <= 0) {
+                batchIntervalMs = 12000;
+            }
+            if (maxBatchSize <= 0) {
+                maxBatchSize = 12;
+            }
+            if (maxCallsPerDay <= 0) {
+                maxCallsPerDay = 350;
             }
         }
     }

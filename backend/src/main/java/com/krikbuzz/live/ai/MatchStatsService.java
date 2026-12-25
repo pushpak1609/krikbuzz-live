@@ -149,8 +149,11 @@ public class MatchStatsService {
         String overs = CricketMatchEngine.formatOvers(legalBalls);
         double runRate = CricketMatchEngine.calculateRunRate(runs, legalBalls);
 
+        List<Ball> ballsUpToInnings = cycleBalls.stream()
+                .filter(b -> b.getInnings() <= innings)
+                .toList();
         CricketMatchEngine engine = CricketMatchEngine.replay(
-                match.getTeamOne(), match.getTeamTwo(), match.getTotalOvers(), cycle, cycleBalls
+                match.getTeamOne(), match.getTeamTwo(), match.getTotalOvers(), cycle, ballsUpToInnings
         );
         ScoreboardResponse sb = engine.toScoreboard(innBalls.getLast().getSeq());
 

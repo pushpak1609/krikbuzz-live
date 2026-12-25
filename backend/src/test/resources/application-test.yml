@@ -48,6 +48,9 @@ app:
       enabled: true
       max-calls-per-minute: 60
       min-interval-ms: 10
+      batch-interval-ms: 100
+      max-batch-size: 12
+      max-calls-per-day: 1000
     ask:
       rate-limit-max-requests: 5
       rate-limit-window-seconds: 60

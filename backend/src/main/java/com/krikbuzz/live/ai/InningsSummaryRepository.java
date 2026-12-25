@@ -9,6 +9,8 @@ public interface InningsSummaryRepository extends JpaRepository<InningsSummary, 
 
     Optional<InningsSummary> findByMatchIdAndCycleAndInnings(String matchId, int cycle, int innings);
 
+    boolean existsByMatchIdAndCycleAndInnings(String matchId, int cycle, int innings);
+
     List<InningsSummary> findByMatchIdAndCycleOrderByInningsDesc(String matchId, int cycle);
 
     List<InningsSummary> findTop2ByMatchIdOrderByCycleDescInningsDesc(String matchId);
