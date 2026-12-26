@@ -182,3 +182,43 @@ export function fetchInningsSummaries(
     `/api/matches/${encodeURIComponent(matchId)}/summaries${qs}`,
   );
 }
+
+export interface PushPublicKeyResponse {
+  enabled: boolean;
+  publicKey: string | null;
+}
+
+export interface PushSubscriptionStatusResponse {
+  subscribed: boolean;
+  matchId: string;
+}
+
+export function fetchPushPublicKey(): Promise<PushPublicKeyResponse> {
+  return requestJson<PushPublicKeyResponse>('/api/push/public-key');
+}
+
+export function subscribeToWicketPush(
+  matchId: string,
+  payload: { endpoint: string; keys: { p256dh: string; auth: string } },
+): Promise<PushSubscriptionStatusResponse> {
+  return requestJson<PushSubscriptionStatusResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/push-subscriptions`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function unsubscribeFromWicketPush(
+  matchId: string,
+  endpoint: string,
+): Promise<PushSubscriptionStatusResponse> {
+  return requestJson<PushSubscriptionStatusResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/push-subscriptions`,
+    {
+      method: 'DELETE',
+      body: JSON.stringify({ endpoint }),
+    },
+  );
+}

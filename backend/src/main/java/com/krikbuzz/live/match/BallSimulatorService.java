@@ -4,6 +4,7 @@ import com.krikbuzz.live.ai.CommentaryUpgradeService;
 import com.krikbuzz.live.ai.InningsSummaryService;
 import com.krikbuzz.live.match.MatchDtos.BallResponse;
 import com.krikbuzz.live.prediction.OverScoringService;
+import com.krikbuzz.live.push.PushNotificationService;
 import com.krikbuzz.live.ws.BallWebSocketHub;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +29,7 @@ public class BallSimulatorService {
     private final OverScoringService overScoringService;
     private final CommentaryUpgradeService commentaryUpgradeService;
     private final InningsSummaryService inningsSummaryService;
+    private final PushNotificationService pushNotificationService;
     private final DeliveryGenerator deliveryGenerator = new DeliveryGenerator();
 
     public BallSimulatorService(
@@ -39,7 +41,8 @@ public class BallSimulatorService {
             MatchLockRegistry matchLockRegistry,
             OverScoringService overScoringService,
             CommentaryUpgradeService commentaryUpgradeService,
-            InningsSummaryService inningsSummaryService
+            InningsSummaryService inningsSummaryService,
+            PushNotificationService pushNotificationService
     ) {
         this.matchRepository = matchRepository;
         this.ballRepository = ballRepository;
@@ -50,6 +53,7 @@ public class BallSimulatorService {
         this.overScoringService = overScoringService;
         this.commentaryUpgradeService = commentaryUpgradeService;
         this.inningsSummaryService = inningsSummaryService;
+        this.pushNotificationService = pushNotificationService;
     }
 
     /**
@@ -144,6 +148,9 @@ public class BallSimulatorService {
         Runnable dispatch = () -> {
             webSocketHub.publishBall(matchId, ball);
             commentaryUpgradeService.upgradeBallCommentaryAsync(matchId, ball);
+            if (ball.isWicket()) {
+                pushNotificationService.notifyWicketAsync(matchId, ball);
+            }
             if (completedOver != null) {
                 overScoringService.scoreCompletedOverAsync(
                         matchId,

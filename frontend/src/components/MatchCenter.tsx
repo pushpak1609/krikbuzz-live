@@ -9,6 +9,7 @@ import { AskMatchPanel } from './AskMatchPanel';
 import { FanChatPanel } from './FanChatPanel';
 import { InningsSummaryCard } from './InningsSummaryCard';
 import { PredictionsPanel } from './PredictionsPanel';
+import { WicketAlertsButton } from './WicketAlertsButton';
 import { ApiError, type AuthResponse } from '../types/auth';
 import type {
   InningsSummaryRecord,
@@ -885,6 +886,11 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
               </div>
             </div>
           )}
+
+          {/* Wicket Push Alerts Opt-in / Unsubscribe */}
+          <div className="mt-4">
+            <WicketAlertsButton matchId={match.id} disabled={isOfflineView} />
+          </div>
 
           {/* Admin Simulate Control */}
           {auth?.user.role === 'ADMIN' && (

@@ -33,7 +33,7 @@ const PUBLIC_BALLS_PATH = /^\/api\/matches\/[^/]+\/balls$/;
 
 // Explicit denylist (defense in depth — never cache even if paths evolve).
 const NEVER_CACHE_PATH =
-  /^\/(ws|api\/auth|api\/health|api\/matches\/[^/]+\/(chat|predictions|leaderboard|ask|simulate|summaries))(\/|$)/;
+  /^\/(ws|api\/auth|api\/health|api\/push|api\/matches\/[^/]+\/(chat|predictions|leaderboard|ask|simulate|summaries|push-subscriptions))(\/|$)/;
 
 function isCacheableStaticPath(pathname) {
   return (
@@ -197,4 +197,76 @@ self.addEventListener('fetch', (event) => {
         }),
     );
   }
+});
+
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'WICKET!',
+    body: 'Tap to see the live scoreboard.',
+    matchId: 'demo',
+    url: '/',
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        payload = {
+          title: typeof parsed.title === 'string' && parsed.title ? parsed.title : payload.title,
+          body: typeof parsed.body === 'string' && parsed.body ? parsed.body : payload.body,
+          matchId: typeof parsed.matchId === 'string' && parsed.matchId ? parsed.matchId : payload.matchId,
+          url: typeof parsed.url === 'string' && parsed.url.startsWith('/') ? parsed.url : '/',
+        };
+      }
+    } catch {
+      try {
+        const text = event.data.text();
+        if (text) payload.body = text;
+      } catch {
+        // Keep safe defaults.
+      }
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag: `krikbuzz-wicket-${payload.matchId}`,
+      renotify: true,
+      data: { url: payload.url },
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl =
+    event.notification.data &&
+    typeof event.notification.data.url === 'string' &&
+    event.notification.data.url.startsWith('/')
+      ? event.notification.data.url
+      : '/';
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if ('focus' in client) {
+          try {
+            const clientUrl = new URL(client.url);
+            if (clientUrl.origin === self.location.origin) {
+              return client.focus();
+            }
+          } catch {
+            // Ignore malformed client URLs.
+          }
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    }),
+  );
 });

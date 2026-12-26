@@ -79,3 +79,13 @@ app:
       model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
       timeout-ms: ${GEMINI_TIMEOUT_MS:2500}
       base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
+  push:
+    enabled: ${PUSH_ENABLED:true}
+    vapid-public-key: ${VAPID_PUBLIC_KEY:}
+    vapid-private-key: ${VAPID_PRIVATE_KEY:}
+    vapid-subject: ${VAPID_SUBJECT:mailto:noreply@krikbuzz.live}
+    min-interval-seconds: ${PUSH_MIN_INTERVAL_SECONDS:60}
+    max-subscriptions: ${PUSH_MAX_SUBSCRIPTIONS:5000}
+    max-concurrent-sends: ${PUSH_MAX_CONCURRENT_SENDS:8}
+    http-timeout-ms: ${PUSH_HTTP_TIMEOUT_MS:5000}
+    page-size: ${PUSH_PAGE_SIZE:100}

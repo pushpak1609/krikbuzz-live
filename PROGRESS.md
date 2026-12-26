@@ -18,6 +18,7 @@ Tracks project requirements, API contract, completed work, and next steps.
 | Bonus | AI Features | Grounded per-ball commentary, `/ask` stats assistant, innings summaries (3 highlights) | Done | Async commentary upgrades (`type: "commentary"`), `POST /api/matches/{id}/ask`, `GET /api/matches/{id}/summaries` + `V4__innings_summaries.sql`, strict `NumberGrounder` + offline fallbacks, verified by 17 new mocked-AI tests (`71/71` backend tests pass) |
 | Bonus | PWA / Offline | Installable manifest, icons, service worker, offline last scoreboard & recent balls, cache replacement on deploy | Done | Strict allowlist `sw.js` (never caches login, chat, predictions, leaderboard, ask, or WS), build-hash versioning via `frontend/scripts/version-sw.mjs`, public Spring Security paths + `no-cache` headers on `/sw.js`, `"Offline, last updated"` snapshot UI |
 | Bonus | Voice Ask | Mic button using browser Web Speech API in Ask Match panel | Done | Fills question box with live transcript, hidden when unsupported, handles denied mic permission and common errors cleanly |
+| Bonus | Wicket Web Push | Opt-in/unsubscribe wicket alerts with pure-JDK RFC 8291/8292, `V5__push_subscriptions.sql`, strict endpoint allowlist, async sends, dead cleanup, 1/min/device cooldown | Done | Zero extra Maven deps (512 MB safe); verified by 29 new tests (`121/121` backend tests pass) + SW & Vite build |
 
 ---
 
@@ -321,6 +322,14 @@ Requires `Authorization: Bearer <ADMIN_JWT>`. Manually triggers and saves one si
       - Full backend Maven suite: `92/92` tests pass (`0` failures, `0` errors).
       - Frontend `npm run build` (`tsc -b && vite build && node scripts/version-sw.mjs`): succeeded, stamped `dist/sw.js` with `516c1174c4c2`.
       - Simulated Service Worker verification (`manifest.webmanifest`, icon existence, old cache deletion, allowlist/denylist rules, `Authorization`/`Set-Cookie`/`no-store` bypass, and offline fallback header): all assertions passed.
+11. **Bonus: Wicket Web Push Notifications** —
+    - Added Flyway migration `V5__push_subscriptions.sql` (`push_subscriptions` table with unique `endpoint` and DB-backed `last_notified_at` cooldown column) without editing `V1`–`V4`.
+    - Implemented pure-JDK RFC 8291 (`aes128gcm`) encryption and RFC 8292 (VAPID ES256 JWT) signing in `WebPushCrypto.java` — zero extra dependencies for 512 MB safety.
+    - Added strict push service endpoint allowlist and P-256/auth key validation (`PushEndpointValidator.java`) permitting only real push services (`fcm.googleapis.com`, `android.googleapis.com`, `updates.push.services.mozilla.com` / `*.push.services.mozilla.com`, `*.notify.windows.com`, `web.push.apple.com` / `*.push.apple.com`) with `HttpClient.Redirect.NEVER`.
+    - Added `PushController` (`GET /api/push/public-key`, `POST`/`DELETE /api/matches/{id}/push-subscriptions`) and `PushNotificationService` wired strictly after commit and after `webSocketHub.publishBall(...)` in `BallSimulatorService`, dispatching asynchronously on virtual threads with paged DB queries, bounded send concurrency (`Semaphore`), atomic DB 1-minute per-device cooldown, and automatic cleanup on HTTP `404`/`410`.
+    - Updated `frontend/public/sw.js` with push-route denylist entries and `push` + `notificationclick` handlers without touching existing PWA offline caching rules.
+    - Added `frontend/src/utils/webPush.ts` and `frontend/src/components/WicketAlertsButton.tsx` (opt-in/unsubscribe button handling unsupported, denied, unavailable, and offline states) integrated in `MatchCenter.tsx`.
+    - Verified: `121/121` backend tests pass (`0` failures, `0` errors), frontend `npm run build` succeeds (`dist/sw.js` stamped `83cf65fd5e30`), and simulated SW check passes.
 
 ## Next Steps
 

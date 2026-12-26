@@ -36,11 +36,12 @@ Use this fan account on the live demo (or create your own account via Sign up):
 | Contract tests (`ApiContractTest`) | Done | Verifies status codes, JSON envelopes, field types, and `/ws` + `/ws/chat` message schemas |
 | PWA & offline last scoreboard | Done | Manifest, PNG/SVG icons, build-versioned service worker (replaces old caches on deploy), `"Offline, last updated"` label; never caches login, chat, or predictions |
 | Voice "Ask the match" | Done | Mic button using the browser Web Speech API that fills the question box; hidden if unsupported and handles denied permission |
+| Wicket Web Push alerts | Done | Opt-in/unsubscribe UI (handles denied/unsupported), `V5__push_subscriptions.sql`, pure-JDK RFC 8291/8292 (zero extra deps), real push endpoint allowlist, async sends, dead-subscription cleanup, max 1 alert/min/device |
 
 ## Stack
 
 - **Database:** PostgreSQL 17 (Docker Compose locally; Supabase session pooler in production)
-- **Backend:** Spring Boot 4.2.1, Java 25, Maven Wrapper, Flyway (`V1`–`V4`), Spring Data JPA, Spring WebSocket
+- **Backend:** Spring Boot 4.2.1, Java 25, Maven Wrapper, Flyway (`V1`–`V5`), Spring Data JPA, Spring WebSocket
 - **Frontend:** Vite, React 19, TypeScript, Tailwind CSS 4
 - **Optional AI:** Gemini API (`gemini-3.5-flash-lite`) with strict numeric grounding and offline fallbacks
 
@@ -81,7 +82,7 @@ cd backend
 .\mvnw.cmd spring-boot:run
 ```
 
-Runs on `http://localhost:8080`, applies Flyway migrations (`V1__init.sql` → `V4__innings_summaries.sql`), validates JPA mappings (`ddl-auto: validate`), seeds the `ADMIN` account (from env) and `demo` match if missing, and starts the looping simulator (1 ball / 2.5s).
+Runs on `http://localhost:8080`, applies Flyway migrations (`V1__init.sql` → `V5__push_subscriptions.sql`), validates JPA mappings (`ddl-auto: validate`), seeds the `ADMIN` account (from env) and `demo` match if missing, and starts the looping simulator (1 ball / 2.5s).
 
 ### 4. Start the Frontend
 
@@ -126,6 +127,9 @@ node scripts/ws-load-test.mjs
 - `GET /api/matches/{id}/leaderboard` → prediction leaderboard (optional `?cycle=<n>`)
 - `GET /api/matches/{id}/chat?limit=<n>` → recent fan chat history, oldest-first (default `50`, max `100`)
 - `GET /api/matches/{id}/summaries` → grounded innings recaps with 3 highlights (optional `?cycle=<n>`)
+- `GET /api/push/public-key` → `{enabled, publicKey}` for Web Push wicket alerts
+- `POST /api/matches/{id}/push-subscriptions` → registers/updates a browser push subscription (strictly allows real push service endpoints)
+- `DELETE /api/matches/{id}/push-subscriptions` → unsubscribes a browser push endpoint
 - `POST /api/auth/signup` → creates a `FAN` account (`{token, user}`)
 - `POST /api/auth/login` → verifies credentials (`{token, user}`)
 - `WS /ws?matchId=<id>&since=<seq>` → live & replayed `type: "ball"` deliveries plus `type: "commentary"` and `type: "innings_summary"` frames
@@ -171,6 +175,8 @@ Key variables (full template in [.env.example](.env.example)):
 | `AI_COMMENTARY_ENABLED`, `AI_COMMENTARY_BATCH_INTERVAL_MS`, `AI_COMMENTARY_MAX_BATCH_SIZE`, `AI_COMMENTARY_MAX_RPM`, `AI_COMMENTARY_MIN_INTERVAL_MS`, `AI_COMMENTARY_MAX_RPD` | `true`, `12000`, `12`, `5`, `10000`, `350` | Batched commentary & free-tier budget controls |
 | `AI_ASK_RATE_LIMIT_MAX`, `AI_ASK_RATE_LIMIT_WINDOW_SECONDS`, `AI_ASK_MAX_QUESTION_LENGTH` | `5`, `60`, `250` | Per-user `/ask` rate limit and question cap |
 | `AI_SUMMARY_ENABLED` | `true` | Enable innings summary generation & backfill |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | *(optional)*, *(optional)*, `mailto:noreply@krikbuzz.live` | P-256 VAPID keys (base64url raw 65B pub / 32B priv) for Web Push wicket alerts |
+| `PUSH_ENABLED`, `PUSH_MIN_INTERVAL_SECONDS`, `PUSH_MAX_SUBSCRIPTIONS`, `PUSH_MAX_CONCURRENT_SENDS`, `PUSH_HTTP_TIMEOUT_MS` | `true`, `60`, `5000`, `8`, `5000` | Web Push cooldown (1/min/device), row cap, and 512 MB concurrency bounds |
 
 ## Honest AI Usage Log
 

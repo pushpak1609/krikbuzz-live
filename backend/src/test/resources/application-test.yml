@@ -62,3 +62,13 @@ app:
       model: gemini-3.5-flash-lite
       timeout-ms: 1500
       base-url: https://generativelanguage.googleapis.com
+  push:
+    enabled: false
+    vapid-public-key: ""
+    vapid-private-key: ""
+    vapid-subject: mailto:test@krikbuzz.live
+    min-interval-seconds: 60
+    max-subscriptions: 500
+    max-concurrent-sends: 4
+    http-timeout-ms: 2000
+    page-size: 50

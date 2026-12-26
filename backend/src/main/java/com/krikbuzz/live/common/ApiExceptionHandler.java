@@ -9,6 +9,8 @@ import com.krikbuzz.live.chat.ChatRateLimitException;
 import com.krikbuzz.live.match.MatchNotFoundException;
 import com.krikbuzz.live.prediction.OverLockedException;
 import com.krikbuzz.live.prediction.PredictionAlreadyExistsException;
+import com.krikbuzz.live.push.PushCapacityException;
+import com.krikbuzz.live.push.PushDisabledException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -86,6 +88,18 @@ public class ApiExceptionHandler {
     public ResponseEntity<ApiError> handleModerationRejected(ChatModerationRejectedException ex) {
         return ResponseEntity.status(422)
                 .body(new ApiError("moderation_rejected", ex.getMessage(), null));
+    }
+
+    @ExceptionHandler(PushDisabledException.class)
+    public ResponseEntity<ApiError> handlePushDisabled(PushDisabledException ex) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(new ApiError("push_disabled", ex.getMessage(), null));
+    }
+
+    @ExceptionHandler(PushCapacityException.class)
+    public ResponseEntity<ApiError> handlePushCapacity(PushCapacityException ex) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(new ApiError("push_capacity_reached", ex.getMessage(), null));
     }
 
     @ExceptionHandler(MatchNotFoundException.class)
