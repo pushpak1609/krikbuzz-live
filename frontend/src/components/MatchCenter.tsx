@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchMatchesWithMeta, simulateMatch } from '../api/client';
+import { groupBallsByOver } from '../utils/ballGroups';
 import {
   formatLastUpdated,
   loadOfflineSnapshot,
@@ -25,9 +26,18 @@ import type {
 } from '../types/match';
 
 const MAX_DISPLAY_BALLS = 200;
+const INITIAL_VISIBLE_BALLS = 12;
 const BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 15000;
 const SCOREBOARD_REFRESH_DEBOUNCE_MS = 150;
+
+type MobileTab = 'live' | 'predict' | 'chat';
+
+const MOBILE_TABS: { id: MobileTab; label: string }[] = [
+  { id: 'live', label: 'Live' },
+  { id: 'predict', label: 'Predict' },
+  { id: 'chat', label: 'Chat' },
+];
 
 interface MatchCenterProps {
   auth: AuthResponse | null;
@@ -182,6 +192,15 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
     () => typeof navigator !== 'undefined' && navigator.onLine === false,
   );
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [activeMobileTab, setActiveMobileTab] = useState<MobileTab>('live');
+  const [showAllBalls, setShowAllBalls] = useState(false);
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 768px)').matches
+      : false,
+  );
+
+  const mobileTabRefs = useRef<Partial<Record<MobileTab, HTMLButtonElement | null>>>({});
 
   const matchIdRef = useRef<string | null>(null);
   const matchRef = useRef<MatchSummary | null>(null);
@@ -490,6 +509,23 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
     connectWebSocketRef.current = connectWebSocket;
   }, [connectWebSocket]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(min-width: 768px)');
+    const handleChange = (event: MediaQueryListEvent) => {
+      setIsDesktop(event.matches);
+    };
+    setIsDesktop(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', handleChange);
+      return () => mq.removeEventListener('change', handleChange);
+    }
+    mq.addListener(handleChange);
+    return () => mq.removeListener(handleChange);
+  }, []);
+
   const bootstrap = useCallback(async () => {
     setError(null);
     setLoading(true);
@@ -618,6 +654,44 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
       .filter((b) => b.over === latestOver)
       .sort((a, b) => a.seq - b.seq);
   }, [match, balls]);
+
+  const hasMoreBalls = balls.length > INITIAL_VISIBLE_BALLS;
+  const visibleBalls = useMemo(
+    () => (showAllBalls ? balls : balls.slice(0, INITIAL_VISIBLE_BALLS)),
+    [balls, showAllBalls],
+  );
+  const groupedVisibleBalls = useMemo(
+    () => groupBallsByOver(visibleBalls, balls),
+    [visibleBalls, balls],
+  );
+
+  function selectMobileTab(next: MobileTab, focus = false) {
+    setActiveMobileTab(next);
+    if (focus) {
+      mobileTabRefs.current[next]?.focus();
+    }
+  }
+
+  function handleMobileTabKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    const currentIndex = MOBILE_TABS.findIndex((tab) => tab.id === activeMobileTab);
+    if (currentIndex === -1) return;
+
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % MOBILE_TABS.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + MOBILE_TABS.length) % MOBILE_TABS.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = MOBILE_TABS.length - 1;
+    }
+
+    if (nextIndex !== null) {
+      event.preventDefault();
+      selectMobileTab(MOBILE_TABS[nextIndex].id, true);
+    }
+  }
 
   if (loading && !match) {
     return (
@@ -922,124 +996,268 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
         </div>
       </section>
 
-      {/* Innings Recap (AI 3 Highlights) */}
-      <InningsSummaryCard
-        matchId={match.id}
-        currentCycle={sb.cycle}
-        liveSummary={liveSummary}
-      />
-
-      {/* Ask Match AI (DB-grounded Q&A) */}
-      <AskMatchPanel
-        matchId={match.id}
-        auth={auth}
-        onRequestSignIn={onRequestSignIn}
-      />
-
-      {/* Predictions & Leaderboard */}
-      <PredictionsPanel
-        match={match}
-        latestBall={balls[0] ?? null}
-        auth={auth}
-        onRequestSignIn={onRequestSignIn}
-      />
-
-      {/* Live Fan Chat */}
-      <FanChatPanel
-        matchId={match.id}
-        auth={auth}
-        onRequestSignIn={onRequestSignIn}
-      />
-
-      {/* Ball-by-Ball Feed */}
-      <section
-        aria-label="Ball-by-ball feed"
-        className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4 shadow-xl sm:p-6"
+      {/* Mobile Tabs (hidden on md+ where all sections stay visible) */}
+      <div
+        role="tablist"
+        aria-label="Match sections"
+        onKeyDown={handleMobileTabKeyDown}
+        className="flex items-center gap-1 rounded-2xl border border-slate-800 bg-slate-900/95 p-1 shadow-lg md:hidden"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-bold text-white sm:text-lg">Ball-by-ball</h2>
-            <span
-              aria-live="polite"
-              className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${connBadge.badgeClass}`}
+        {MOBILE_TABS.map((tab) => {
+          const isActive = activeMobileTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                mobileTabRefs.current[tab.id] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`mobile-tab-${tab.id}`}
+              aria-selected={isActive}
+              aria-controls={`mobile-panel-${tab.id}`}
+              tabIndex={isActive ? 0 : -1}
+              onClick={() => selectMobileTab(tab.id)}
+              className={`inline-flex min-h-[40px] min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2 py-2 text-xs font-bold transition ${
+                isActive
+                  ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+              }`}
             >
-              <span className={`h-1.5 w-1.5 rounded-full ${connBadge.dotClass}`} aria-hidden="true" />
-              {connBadge.label}
+              {tab.id === 'live' && (
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    isActive
+                      ? 'bg-slate-950'
+                      : isOfflineView
+                        ? 'bg-amber-400'
+                        : connectionStatus === 'connected'
+                          ? 'bg-emerald-400'
+                          : 'bg-slate-500'
+                  }`}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Live Tab Panel (kept mounted; hidden with CSS when inactive on mobile) */}
+      <div
+        id="mobile-panel-live"
+        role={isDesktop ? undefined : 'tabpanel'}
+        aria-labelledby={isDesktop ? undefined : 'mobile-tab-live'}
+        tabIndex={isDesktop ? undefined : 0}
+        className={`space-y-4 ${activeMobileTab === 'live' ? 'block' : 'hidden md:block'}`}
+      >
+        {/* Ball-by-Ball Feed */}
+        <section
+          aria-label="Ball-by-ball feed"
+          className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4 shadow-xl sm:p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-bold text-white sm:text-lg">Ball-by-ball</h2>
+              <span
+                aria-live="polite"
+                className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${connBadge.badgeClass}`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${connBadge.dotClass}`} aria-hidden="true" />
+                {connBadge.label}
+              </span>
+            </div>
+            <span className="text-xs text-slate-400 tabular-nums">
+              {balls.length === 0
+                ? `Last seq #${lastSeq}`
+                : hasMoreBalls && !showAllBalls
+                  ? `Latest ${visibleBalls.length} of ${balls.length} · #${lastSeq}`
+                  : `${balls.length} balls · #${lastSeq}`}
             </span>
           </div>
-          <span className="text-xs text-slate-400 tabular-nums">
-            {balls.length > 0 ? `${balls.length} balls · Last seq #${lastSeq}` : `Last seq #${lastSeq}`}
-          </span>
-        </div>
 
-        {balls.length === 0 ? (
-          <div className="mt-4 rounded-xl border border-dashed border-slate-700 bg-slate-950/50 px-4 py-10 text-center">
-            <p className="text-sm font-medium text-slate-200">Waiting for the first delivery…</p>
-            <p className="mt-1 text-xs text-slate-400">
-              A new ball is bowled every 2.5 seconds. Stay tuned!
-            </p>
-          </div>
-        ) : (
-          <ul className="mt-4 divide-y divide-slate-800/80">
-            {balls.map((ball) => {
-              const badgeStyle = deliveryBadge(ball);
-              const extra = extraLabel(ball);
-              return (
-                <li key={ball.seq} className="flex items-start gap-3 py-3 first:pt-1 last:pb-1">
-                  <div className="flex w-11 shrink-0 flex-col items-center gap-1">
-                    <span
-                      className={`inline-flex h-8 min-w-8 items-center justify-center rounded-full px-2 text-xs font-extrabold tabular-nums ${badgeStyle.className}`}
+          {balls.length === 0 ? (
+            <div className="mt-4 rounded-xl border border-dashed border-slate-700 bg-slate-950/50 px-4 py-10 text-center">
+              <p className="text-sm font-medium text-slate-200">Waiting for the first delivery…</p>
+              <p className="mt-1 text-xs text-slate-400">
+                A new ball is bowled every 2.5 seconds. Stay tuned!
+              </p>
+            </div>
+          ) : (
+            <>
+              <div id="ball-by-ball-groups" className="mt-4 space-y-3">
+                {groupedVisibleBalls.map((group) => {
+                  const isPartial = group.totalKnownInOver > group.balls.length;
+                  return (
+                    <section
+                      key={group.key}
+                      aria-label={`Cycle ${group.cycle} Innings ${group.innings} Over ${group.over + 1}`}
+                      className="overflow-hidden rounded-xl border border-slate-800/90 bg-slate-950/45"
                     >
-                      {badgeStyle.label}
-                    </span>
-                    <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
-                      {ball.overDisplay}
-                    </span>
-                  </div>
+                      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/80 px-3 py-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <h3 className="text-xs font-bold text-white sm:text-sm">
+                            Over {group.over + 1}
+                          </h3>
+                          <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                            C{group.cycle} · Inn {group.innings}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-medium text-slate-400 tabular-nums">
+                          {group.runs} {group.runs === 1 ? 'run' : 'runs'}
+                          {group.wickets > 0 && (
+                            <span className="text-rose-300">
+                              {' '}· {group.wickets} {group.wickets === 1 ? 'wkt' : 'wkts'}
+                            </span>
+                          )}
+                          {isPartial && (
+                            <span className="text-slate-500">
+                              {' '}· {group.balls.length}/{group.totalKnownInOver} shown
+                            </span>
+                          )}
+                        </p>
+                      </header>
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                      <span className="font-semibold text-white">{ball.bowler}</span>
-                      <span className="text-slate-500">to</span>
-                      <span className="font-semibold text-emerald-300">{ball.batter}</span>
-                      {extra && (
-                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
-                          {extra}
-                        </span>
-                      )}
-                      {!ball.isLegal && (
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
-                          no legal ball
-                        </span>
-                      )}
-                    </div>
+                      <ul className="divide-y divide-slate-800/70 px-3">
+                        {group.balls.map((ball) => {
+                          const badgeStyle = deliveryBadge(ball);
+                          const extra = extraLabel(ball);
+                          return (
+                            <li
+                              key={ball.seq}
+                              className="flex items-start gap-3 py-3 first:pt-2.5 last:pb-2.5"
+                            >
+                              <div className="flex w-11 shrink-0 flex-col items-center gap-1">
+                                <span
+                                  className={`inline-flex h-8 min-w-8 items-center justify-center rounded-full px-2 text-xs font-extrabold tabular-nums ${badgeStyle.className}`}
+                                >
+                                  {badgeStyle.label}
+                                </span>
+                                <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+                                  {ball.overDisplay}
+                                </span>
+                              </div>
 
-                    <p className="mt-1 break-words text-sm leading-snug text-slate-200">
-                      {ball.commentary}
-                      {ball.aiEnhanced && (
-                        <span className="ml-1.5 inline-flex items-center rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-violet-300 ring-1 ring-violet-500/30">
-                          AI
-                        </span>
-                      )}
-                    </p>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                                  <span className="font-semibold text-white">{ball.bowler}</span>
+                                  <span className="text-slate-500">to</span>
+                                  <span className="font-semibold text-emerald-300">
+                                    {ball.batter}
+                                  </span>
+                                  {extra && (
+                                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                                      {extra}
+                                    </span>
+                                  )}
+                                  {!ball.isLegal && (
+                                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                                      no legal ball
+                                    </span>
+                                  )}
+                                </div>
 
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                      <span>C{ball.cycle} · Inn {ball.innings}</span>
-                      <span>seq #{ball.seq}</span>
-                      <span>Non-striker: {ball.nonStriker}</span>
-                      {ball.dismissedPlayer && (
-                        <span className="font-semibold text-rose-300">
-                          OUT: {ball.dismissedPlayer} ({ball.wicketType ?? 'WICKET'})
+                                <p className="mt-1 break-words text-sm leading-snug text-slate-200">
+                                  {ball.commentary}
+                                  {ball.aiEnhanced && (
+                                    <span className="ml-1.5 inline-flex items-center rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-violet-300 ring-1 ring-violet-500/30">
+                                      AI
+                                    </span>
+                                  )}
+                                </p>
+
+                                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                                  <span>seq #{ball.seq}</span>
+                                  <span>Non-striker: {ball.nonStriker}</span>
+                                  {ball.dismissedPlayer && (
+                                    <span className="font-semibold text-rose-300">
+                                      OUT: {ball.dismissedPlayer} ({ball.wicketType ?? 'WICKET'})
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </section>
+                  );
+                })}
+              </div>
+
+              {hasMoreBalls && (
+                <div className="mt-3 flex justify-center">
+                  <button
+                    type="button"
+                    aria-expanded={showAllBalls}
+                    aria-controls="ball-by-ball-groups"
+                    onClick={() => setShowAllBalls((prev) => !prev)}
+                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-2 text-xs font-semibold text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-200 sm:w-auto"
+                  >
+                    {showAllBalls ? (
+                      <span>Show less</span>
+                    ) : (
+                      <>
+                        <span>Show more</span>
+                        <span className="text-slate-400 tabular-nums">
+                          ({balls.length - INITIAL_VISIBLE_BALLS})
                         </span>
-                      )}
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+
+        {/* Innings Recap (AI 3 Highlights) */}
+        <InningsSummaryCard
+          matchId={match.id}
+          currentCycle={sb.cycle}
+          liveSummary={liveSummary}
+        />
+
+        {/* Ask Match AI (DB-grounded Q&A) */}
+        <AskMatchPanel
+          matchId={match.id}
+          auth={auth}
+          onRequestSignIn={onRequestSignIn}
+        />
+      </div>
+
+      {/* Predict Tab Panel (kept mounted; hidden with CSS when inactive on mobile) */}
+      <div
+        id="mobile-panel-predict"
+        role={isDesktop ? undefined : 'tabpanel'}
+        aria-labelledby={isDesktop ? undefined : 'mobile-tab-predict'}
+        tabIndex={isDesktop ? undefined : 0}
+        className={activeMobileTab === 'predict' ? 'block' : 'hidden md:block'}
+      >
+        <PredictionsPanel
+          match={match}
+          latestBall={balls[0] ?? null}
+          auth={auth}
+          onRequestSignIn={onRequestSignIn}
+        />
+      </div>
+
+      {/* Chat Tab Panel (kept mounted; hidden with CSS when inactive on mobile) */}
+      <div
+        id="mobile-panel-chat"
+        role={isDesktop ? undefined : 'tabpanel'}
+        aria-labelledby={isDesktop ? undefined : 'mobile-tab-chat'}
+        tabIndex={isDesktop ? undefined : 0}
+        className={activeMobileTab === 'chat' ? 'block' : 'hidden md:block'}
+      >
+        <FanChatPanel
+          matchId={match.id}
+          auth={auth}
+          onRequestSignIn={onRequestSignIn}
+          isVisible={isDesktop || activeMobileTab === 'chat'}
+        />
+      </div>
     </div>
   );
 }

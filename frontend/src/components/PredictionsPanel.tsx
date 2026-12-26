@@ -132,6 +132,8 @@ export function PredictionsPanel({
   const refreshTimersRef = useRef<number[]>([]);
   const prevOverKeyRef = useRef<string | null>(null);
   const prevStatusRef = useRef<string | null>(null);
+  const predictTabRef = useRef<HTMLButtonElement | null>(null);
+  const leaderboardTabRef = useRef<HTMLButtonElement | null>(null);
 
   const clearScheduledRefreshes = useCallback(() => {
     for (const id of refreshTimersRef.current) {
@@ -333,12 +335,23 @@ export function PredictionsPanel({
           onKeyDown={(e) => {
             if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
               e.preventDefault();
-              setActiveTab(activeTab === 'predict' ? 'leaderboard' : 'predict');
+              const next: ActiveTab = activeTab === 'predict' ? 'leaderboard' : 'predict';
+              setActiveTab(next);
+              (next === 'predict' ? predictTabRef : leaderboardTabRef).current?.focus();
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              setActiveTab('predict');
+              predictTabRef.current?.focus();
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              setActiveTab('leaderboard');
+              leaderboardTabRef.current?.focus();
             }
           }}
           className="flex items-center gap-1 rounded-xl bg-slate-900 p-1 ring-1 ring-slate-800"
         >
           <button
+            ref={predictTabRef}
             type="button"
             role="tab"
             id="tab-predict"
@@ -355,6 +368,7 @@ export function PredictionsPanel({
             Predict Over
           </button>
           <button
+            ref={leaderboardTabRef}
             type="button"
             role="tab"
             id="tab-leaderboard"
