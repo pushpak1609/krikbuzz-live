@@ -31,7 +31,9 @@ public class PwaStaticHeaderFilter extends OncePerRequestFilter {
             if ("/sw.js".equals(path)) {
                 response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, must-revalidate");
                 response.setHeader("Service-Worker-Allowed", "/");
-            } else if ("/manifest.webmanifest".equals(path) || "/".equals(path) || "/index.html".equals(path)) {
+            } else if ("/".equals(path) || "/index.html".equals(path)) {
+                response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, must-revalidate");
+            } else if ("/manifest.webmanifest".equals(path)) {
                 response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache");
             }
         }

@@ -121,7 +121,7 @@ self.addEventListener('fetch', (event) => {
   // 1) App navigations: network-first, fall back to cached index.html when offline.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request.url, { cache: 'no-store', credentials: 'same-origin' })
         .then((response) => {
           if (canCacheResponse(response)) {
             const copy = response.clone();

@@ -10,6 +10,75 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <title>Krikbuzz Live</title>
+    <script>
+      (function () {
+        var KEY = 'krikbuzz-asset-reload';
+        var hadAssetError = false;
+        var reloading = false;
+
+        function isJsOrCssElement(el) {
+          if (!el || el === window) return false;
+          if (el.tagName === 'SCRIPT') return Boolean(el.getAttribute('src'));
+          if (el.tagName === 'LINK') {
+            var rels = (el.getAttribute('rel') || '').toLowerCase().split(/\s+/);
+            return (
+              (rels.indexOf('stylesheet') !== -1 || rels.indexOf('modulepreload') !== -1) &&
+              Boolean(el.getAttribute('href'))
+            );
+          }
+          return false;
+        }
+
+        function isSameOriginUrl(url) {
+          try {
+            return new URL(url, window.location.href).origin === window.location.origin;
+          } catch (e) {
+            return false;
+          }
+        }
+
+        function reloadOnce() {
+          if (reloading || navigator.onLine === false) return;
+          try {
+            if (window.sessionStorage.getItem(KEY) === '1') return;
+            window.sessionStorage.setItem(KEY, '1');
+          } catch (e) {
+            return;
+          }
+          reloading = true;
+          window.location.reload();
+        }
+
+        window.addEventListener(
+          'error',
+          function (event) {
+            var el = event.target;
+            if (!isJsOrCssElement(el)) return;
+            var url = el.tagName === 'SCRIPT' ? el.getAttribute('src') : el.getAttribute('href');
+            if (!url || !isSameOriginUrl(url)) return;
+            hadAssetError = true;
+            reloadOnce();
+          },
+          true
+        );
+
+        window.addEventListener('vite:preloadError', function (event) {
+          event.preventDefault();
+          hadAssetError = true;
+          reloadOnce();
+        });
+
+        window.addEventListener('load', function () {
+          if (!hadAssetError) {
+            try {
+              window.sessionStorage.removeItem(KEY);
+            } catch (e) {
+              // Ignore storage errors.
+            }
+          }
+        });
+      })();
+    </script>
   </head>
   <body class="bg-slate-950 text-slate-100 antialiased">
     <div id="root"></div>

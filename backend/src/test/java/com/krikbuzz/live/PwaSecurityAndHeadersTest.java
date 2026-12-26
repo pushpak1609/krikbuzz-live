@@ -53,12 +53,25 @@ class PwaSecurityAndHeadersTest {
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-cache"));
 
         mockMvc.perform(get("/index.html"))
-                .andExpect(status().is(allOf(not(401), not(403))))
-                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-cache"));
+                .andExpect(status().isNotFound())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, must-revalidate"));
 
         mockMvc.perform(get("/"))
-                .andExpect(status().is(allOf(not(401), not(403))))
-                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-cache"));
+                .andExpect(status().isNotFound())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, must-revalidate"));
+    }
+
+    @Test
+    void missingStaticAssetsReturn404Not500() throws Exception {
+        for (String path : new String[]{
+                "/assets/missing-bundle.js",
+                "/assets/missing-style.css",
+                "/icons/missing-icon.png",
+                "/missing.svg"
+        }) {
+            mockMvc.perform(get(path))
+                    .andExpect(status().isNotFound());
+        }
     }
 
     @Test
