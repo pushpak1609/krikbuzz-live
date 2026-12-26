@@ -8,7 +8,6 @@ interface FanChatPanelProps {
   matchId: string;
   auth: AuthResponse | null;
   onRequestSignIn: () => void;
-  isVisible?: boolean;
 }
 
 const HISTORY_LIMIT = 50;
@@ -16,13 +15,6 @@ const MAX_DISPLAY_MESSAGES = 100;
 const MAX_MESSAGE_LENGTH = 500;
 const BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 15000;
-const BOTTOM_THRESHOLD_PX = 48;
-const QUICK_MESSAGES = [
-  'What a shot! 🔥',
-  'Big over coming!',
-  'Need a wicket now!',
-  "Let's go!! 🏏",
-] as const;
 
 function buildChatWebSocketUrl(matchId: string): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -81,12 +73,7 @@ function statusPill(status: ConnectionStatus): {
   }
 }
 
-export function FanChatPanel({
-  matchId,
-  auth,
-  onRequestSignIn,
-  isVisible = true,
-}: FanChatPanelProps) {
+export function FanChatPanel({ matchId, auth, onRequestSignIn }: FanChatPanelProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -94,8 +81,6 @@ export function FanChatPanel({
 
   const [draft, setDraft] = useState('');
   const [inFlightCount, setInFlightCount] = useState(0);
-  const [unseenCount, setUnseenCount] = useState(0);
-  const [isAtBottom, setIsAtBottom] = useState(true);
   const [sendFeedback, setSendFeedback] = useState<{
     kind: 'warning' | 'error';
     text: string;
@@ -107,7 +92,6 @@ export function FanChatPanel({
   const retryAttemptRef = useRef(0);
   const disposedRef = useRef(false);
   const shouldStickToBottomRef = useRef(true);
-  const prevLastMessageIdRef = useRef<number | null>(null);
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -228,9 +212,6 @@ export function FanChatPanel({
     setMessages([]);
     setLoadError(null);
     shouldStickToBottomRef.current = true;
-    prevLastMessageIdRef.current = null;
-    setIsAtBottom(true);
-    setUnseenCount(0);
     retryAttemptRef.current = 0;
 
     void loadHistory(false);
@@ -252,48 +233,14 @@ export function FanChatPanel({
   }, [clearReconnectTimer, connectChatSocket, loadHistory]);
 
   useEffect(() => {
-    const latestId = messages.length > 0 ? messages[messages.length - 1].id : null;
-    const prevLatestId = prevLastMessageIdRef.current;
-    prevLastMessageIdRef.current = latestId;
-
-    if (shouldStickToBottomRef.current) {
-      if (isVisible) {
-        scrollToBottomIfNeeded(false);
-      }
-      setUnseenCount(0);
-    } else if (latestId !== null && prevLatestId !== null && latestId > prevLatestId) {
-      const addedCount = messages.filter((msg) => msg.id > prevLatestId).length;
-      if (addedCount > 0) {
-        setUnseenCount((count) => count + addedCount);
-      }
-    }
-  }, [messages, isVisible, scrollToBottomIfNeeded]);
-
-  useEffect(() => {
-    if (!isVisible || !shouldStickToBottomRef.current) return;
-    const frameId = window.requestAnimationFrame(() => {
-      scrollToBottomIfNeeded(false);
-    });
-    return () => window.cancelAnimationFrame(frameId);
-  }, [isVisible, scrollToBottomIfNeeded]);
+    scrollToBottomIfNeeded(false);
+  }, [messages.length, scrollToBottomIfNeeded]);
 
   function handleListScroll() {
     const el = listRef.current;
-    if (!el || el.clientHeight === 0) return;
+    if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distanceFromBottom < BOTTOM_THRESHOLD_PX;
-    shouldStickToBottomRef.current = nearBottom;
-    setIsAtBottom(nearBottom);
-    if (nearBottom) {
-      setUnseenCount(0);
-    }
-  }
-
-  function handleJumpToLatest() {
-    shouldStickToBottomRef.current = true;
-    setIsAtBottom(true);
-    setUnseenCount(0);
-    scrollToBottomIfNeeded(true);
+    shouldStickToBottomRef.current = distanceFromBottom < 48;
   }
 
   function handleReconnectNow() {
@@ -302,35 +249,29 @@ export function FanChatPanel({
     connectChatSocket();
   }
 
-  async function sendMessageText(rawText: string, options?: { clearDraft?: boolean }) {
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
     if (!auth) {
       onRequestSignIn();
       return;
     }
 
-    const trimmed = rawText.trim();
+    const trimmed = draft.trim();
     if (!trimmed) return;
-    const clearDraft = options?.clearDraft ?? false;
 
-    if (clearDraft) {
-      // Clear the composer immediately so fans can type and send quickly.
-      setDraft('');
-    }
+    // Clear the composer immediately so fans can type and send quickly.
+    setDraft('');
     setSendFeedback(null);
     setInFlightCount((count) => count + 1);
     try {
       const saved = await sendChatMessage(matchId, auth.token, trimmed);
       setMessages((prev) => mergeMessages(prev, [saved]));
       shouldStickToBottomRef.current = true;
-      setIsAtBottom(true);
-      setUnseenCount(0);
       window.requestAnimationFrame(() => scrollToBottomIfNeeded(true));
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 401) {
-          if (clearDraft) {
-            setDraft((current) => (current ? current : trimmed));
-          }
+          setDraft((current) => (current ? current : trimmed));
           onRequestSignIn();
         } else if (err.status === 422) {
           setSendFeedback({
@@ -338,23 +279,17 @@ export function FanChatPanel({
             text: err.message || 'Message blocked by moderation and was not posted.',
           });
         } else if (err.status === 429) {
-          if (clearDraft) {
-            setDraft((current) => (current ? current : trimmed));
-          }
+          setDraft((current) => (current ? current : trimmed));
           setSendFeedback({
             kind: 'warning',
             text: err.message || 'Slow down! Limit is 5 messages per 10 seconds.',
           });
         } else {
-          if (clearDraft) {
-            setDraft((current) => (current ? current : trimmed));
-          }
+          setDraft((current) => (current ? current : trimmed));
           setSendFeedback({ kind: 'error', text: err.message });
         }
       } else {
-        if (clearDraft) {
-          setDraft((current) => (current ? current : trimmed));
-        }
+        setDraft((current) => (current ? current : trimmed));
         setSendFeedback({
           kind: 'error',
           text: 'Could not send message. Please try again.',
@@ -363,11 +298,6 @@ export function FanChatPanel({
     } finally {
       setInFlightCount((count) => Math.max(0, count - 1));
     }
-  }
-
-  function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-    void sendMessageText(draft, { clearDraft: true });
   }
 
   const pill = statusPill(connectionStatus);
@@ -411,15 +341,14 @@ export function FanChatPanel({
           </div>
         )}
 
-        <div className="relative">
-          <div
-            ref={listRef}
-            onScroll={handleListScroll}
-            role="log"
-            aria-label="Chat messages"
-            tabIndex={0}
-            className="h-72 overflow-y-auto overscroll-contain rounded-xl border border-slate-800/90 bg-slate-950/60 p-3 sm:h-80"
-          >
+        <div
+          ref={listRef}
+          onScroll={handleListScroll}
+          role="log"
+          aria-label="Chat messages"
+          tabIndex={0}
+          className="h-72 overflow-y-auto rounded-xl border border-slate-800/90 bg-slate-950/60 p-3 sm:h-80"
+        >
           {loading && messages.length === 0 ? (
             <div className="animate-pulse space-y-3" aria-busy="true" aria-label="Loading fan chat">
               <div className="h-12 w-3/4 rounded-xl bg-slate-800/80" />
@@ -485,36 +414,6 @@ export function FanChatPanel({
               })}
             </ul>
           )}
-          </div>
-
-          {!isAtBottom && unseenCount > 0 && (
-            <button
-              type="button"
-              onClick={handleJumpToLatest}
-              className="absolute bottom-2.5 left-1/2 -translate-x-1/2 rounded-full border border-emerald-400/50 bg-slate-900/95 px-3 py-1 text-[11px] font-semibold text-emerald-200 shadow-lg backdrop-blur transition hover:bg-slate-800"
-            >
-              {unseenCount === 1 ? '1 new message ↓' : `${unseenCount} new messages ↓`}
-            </button>
-          )}
-        </div>
-
-        {/* Quick message buttons */}
-        <div
-          role="group"
-          aria-label="Quick chat messages"
-          className="mt-3 grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap"
-        >
-          {QUICK_MESSAGES.map((text) => (
-            <button
-              key={text}
-              type="button"
-              onClick={() => void sendMessageText(text, { clearDraft: false })}
-              aria-busy={inFlightCount > 0}
-              className="min-h-[36px] min-w-0 truncate rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-200"
-            >
-              {text}
-            </button>
-          ))}
         </div>
 
         {/* Send feedback */}
