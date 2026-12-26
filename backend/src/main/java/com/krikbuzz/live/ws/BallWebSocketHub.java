@@ -6,9 +6,12 @@ import com.krikbuzz.live.ai.AiDtos.InningsSummaryWsMessage;
 import com.krikbuzz.live.match.MatchDtos.BallResponse;
 import com.krikbuzz.live.match.MatchDtos.BallWsMessage;
 import com.krikbuzz.live.match.MatchService;
+import com.krikbuzz.live.redis.NoOpWsEventRelay;
+import com.krikbuzz.live.redis.WsEventRelay;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -21,7 +24,9 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -41,6 +46,7 @@ public class BallWebSocketHub {
     private final MatchService matchService;
     private final ObjectMapper objectMapper;
     private final AppWebSocketProperties properties;
+    private final WsEventRelay eventRelay;
 
     private final ConcurrentHashMap<String, MatchState> matchStates = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ClientSession> sessionsById = new ConcurrentHashMap<>();
@@ -51,9 +57,43 @@ public class BallWebSocketHub {
             ObjectMapper objectMapper,
             AppWebSocketProperties properties
     ) {
+        this(matchService, objectMapper, properties, NoOpWsEventRelay.INSTANCE);
+    }
+
+    @Autowired
+    public BallWebSocketHub(
+            MatchService matchService,
+            ObjectMapper objectMapper,
+            AppWebSocketProperties properties,
+            WsEventRelay eventRelay
+    ) {
         this.matchService = matchService;
         this.objectMapper = objectMapper;
         this.properties = properties;
+        this.eventRelay = eventRelay == null ? NoOpWsEventRelay.INSTANCE : eventRelay;
+
+        this.eventRelay.setLocalPresenceSupplier(this::getActiveMatchesWithCounts);
+        this.eventRelay.registerMatchListener(new WsEventRelay.MatchEventListener() {
+            @Override
+            public void onRemoteBall(String matchId, BallResponse ball) {
+                handleRemoteBall(matchId, ball);
+            }
+
+            @Override
+            public void onRemoteCommentary(String matchId, int ballSeq, String commentary) {
+                publishCommentaryLocal(matchId, ballSeq, commentary);
+            }
+
+            @Override
+            public void onRemoteInningsSummary(String matchId, InningsSummaryDto summary) {
+                publishInningsSummaryLocal(matchId, summary);
+            }
+
+            @Override
+            public void onRelayReconnected() {
+                catchUpAllSubscribedMatches();
+            }
+        });
     }
 
     /**
@@ -80,12 +120,17 @@ public class BallWebSocketHub {
         sessionsById.put(client.id, client);
         MatchState state = matchStates.computeIfAbsent(matchId, ignored -> new MatchState());
         boolean liveEdgeFastPath;
+        boolean becameActive;
         synchronized (state.lock) {
+            becameActive = state.subscribers.isEmpty();
             state.subscribers.add(client);
             liveEdgeFastPath = state.lastPublishedSeq >= 0 && since == state.lastPublishedSeq;
             if (liveEdgeFastPath) {
                 client.finishReplay(List.of());
             }
+        }
+        if (becameActive && eventRelay.isEnabled()) {
+            eventRelay.publishPresence(matchId, 1);
         }
         if (liveEdgeFastPath) {
             return;
@@ -95,6 +140,16 @@ public class BallWebSocketHub {
         sendExecutor.execute(() -> {
             try {
                 List<BallResponse> missed = matchService.getBallsSince(matchId, since).balls();
+                if (eventRelay.isEnabled()) {
+                    int anchorSeq = missed.isEmpty()
+                            ? matchService.getLatestSeq(matchId)
+                            : missed.getLast().seq();
+                    synchronized (state.lock) {
+                        if (anchorSeq > state.lastPublishedSeq) {
+                            state.lastPublishedSeq = anchorSeq;
+                        }
+                    }
+                }
                 List<QueuedMessage> replayMessages = new ArrayList<>(missed.size());
                 for (BallResponse ball : missed) {
                     replayMessages.add(serialize(matchId, ball));
@@ -113,10 +168,23 @@ public class BallWebSocketHub {
     }
 
     /**
-     * Publishes a committed delivery to all live subscribers for the match without blocking
-     * the caller on any slow or dead client socket.
+     * Publishes a committed delivery to all local live subscribers and relays it across
+     * instances when Redis pub/sub is enabled.
      */
     public void publishBall(String matchId, BallResponse ball) {
+        publishBallLocal(matchId, ball, false);
+        eventRelay.publishBall(matchId, ball);
+    }
+
+    /**
+     * Publishes a committed delivery strictly to local subscribers on this instance.
+     * Deduplicates against lastPublishedSeq so remote relay and catch-up paths never duplicate.
+     */
+    public void publishBallLocal(String matchId, BallResponse ball) {
+        publishBallLocal(matchId, ball, true);
+    }
+
+    private void publishBallLocal(String matchId, BallResponse ball, boolean deduplicate) {
         MatchState state = matchStates.computeIfAbsent(matchId, ignored -> new MatchState());
         QueuedMessage message = null;
         List<Eviction> evictions = null;
@@ -124,7 +192,14 @@ public class BallWebSocketHub {
         long nowNanos = System.nanoTime();
 
         synchronized (state.lock) {
-            if (ball.seq() > state.lastPublishedSeq) {
+            if (deduplicate && state.lastPublishedSeq >= 0 && ball.seq() <= state.lastPublishedSeq) {
+                return;
+            }
+            if (deduplicate) {
+                if (ball.seq() > state.lastPublishedSeq) {
+                    state.lastPublishedSeq = ball.seq();
+                }
+            } else {
                 state.lastPublishedSeq = ball.seq();
             }
             if (state.subscribers.isEmpty()) {
@@ -165,20 +240,113 @@ public class BallWebSocketHub {
         }
     }
 
+    private void handleRemoteBall(String matchId, BallResponse ball) {
+        MatchState state = matchStates.computeIfAbsent(matchId, ignored -> new MatchState());
+        boolean triggerCatchUp = false;
+        synchronized (state.lock) {
+            int lastSeq = state.lastPublishedSeq;
+            if (lastSeq >= 0 && ball.seq() <= lastSeq) {
+                return;
+            }
+            if (!state.subscribers.isEmpty() && lastSeq >= 0 && ball.seq() > lastSeq + 1) {
+                triggerCatchUp = true;
+            } else if (!state.subscribers.isEmpty() && state.catchUpScheduled.get()) {
+                state.catchUpRequestedAgain.set(true);
+                return;
+            }
+        }
+
+        if (triggerCatchUp) {
+            scheduleCatchUp(matchId);
+            return;
+        }
+        publishBallLocal(matchId, ball, true);
+    }
+
+    private void catchUpAllSubscribedMatches() {
+        for (Map.Entry<String, MatchState> entry : matchStates.entrySet()) {
+            MatchState state = entry.getValue();
+            boolean hasSubscribers;
+            synchronized (state.lock) {
+                hasSubscribers = !state.subscribers.isEmpty();
+            }
+            if (hasSubscribers) {
+                scheduleCatchUp(entry.getKey());
+            }
+        }
+    }
+
+    private void scheduleCatchUp(String matchId) {
+        MatchState state = matchStates.get(matchId);
+        if (state == null) {
+            return;
+        }
+        if (!state.catchUpScheduled.compareAndSet(false, true)) {
+            state.catchUpRequestedAgain.set(true);
+            return;
+        }
+        sendExecutor.execute(() -> runCatchUpLoop(matchId, state));
+    }
+
+    private void runCatchUpLoop(String matchId, MatchState state) {
+        try {
+            do {
+                state.catchUpRequestedAgain.set(false);
+                int since;
+                synchronized (state.lock) {
+                    if (state.subscribers.isEmpty()) {
+                        return;
+                    }
+                    since = state.lastPublishedSeq;
+                }
+                if (since < 0) {
+                    return;
+                }
+                List<BallResponse> missed = matchService.getBallsSince(matchId, since).balls();
+                for (BallResponse ball : missed) {
+                    publishBallLocal(matchId, ball, true);
+                }
+            } while (state.catchUpRequestedAgain.get());
+        } catch (Exception ex) {
+            log.warn("Failed to catch up missed balls for match '{}': {}", matchId, ex.getMessage());
+        } finally {
+            state.catchUpScheduled.set(false);
+            if (state.catchUpRequestedAgain.get()) {
+                boolean hasSubscribers;
+                synchronized (state.lock) {
+                    hasSubscribers = !state.subscribers.isEmpty();
+                }
+                if (hasSubscribers) {
+                    scheduleCatchUp(matchId);
+                }
+            }
+        }
+    }
+
     /**
-     * Publishes an async AI commentary upgrade to currently live viewers without
+     * Publishes an async AI commentary upgrade to local and remote live viewers without
      * affecting ball replay sequence numbers.
      */
     public void publishCommentary(String matchId, int ballSeq, String commentary) {
+        publishCommentaryLocal(matchId, ballSeq, commentary);
+        eventRelay.publishCommentary(matchId, ballSeq, commentary);
+    }
+
+    public void publishCommentaryLocal(String matchId, int ballSeq, String commentary) {
         CommentaryWsMessage payload = CommentaryWsMessage.upgraded(matchId, ballSeq, commentary);
         publishLiveUpdate(matchId, serializeUpdate(payload));
     }
 
     /**
-     * Publishes a completed innings AI summary to currently live viewers without
+     * Publishes a completed innings AI summary to local and remote live viewers without
      * affecting ball replay sequence numbers.
      */
     public void publishInningsSummary(String matchId, InningsSummaryDto summary) {
+        publishInningsSummaryLocal(matchId, summary);
+        eventRelay.publishInningsSummary(matchId, summary);
+    }
+
+    public void publishInningsSummaryLocal(String matchId, InningsSummaryDto summary) {
         InningsSummaryWsMessage payload = InningsSummaryWsMessage.of(matchId, summary);
         publishLiveUpdate(matchId, serializeUpdate(payload));
     }
@@ -254,6 +422,25 @@ public class BallWebSocketHub {
         }
     }
 
+    public boolean hasRemoteViewers(String matchId) {
+        return eventRelay.hasRemoteViewers(matchId);
+    }
+
+    public Map<String, Integer> getActiveMatchesWithCounts() {
+        Map<String, Integer> active = new HashMap<>();
+        for (Map.Entry<String, MatchState> entry : matchStates.entrySet()) {
+            MatchState state = entry.getValue();
+            int count;
+            synchronized (state.lock) {
+                count = state.subscribers.size();
+            }
+            if (count > 0) {
+                active.put(entry.getKey(), count);
+            }
+        }
+        return active;
+    }
+
     void closeQuietly(WebSocketSession session, CloseStatus status) {
         sendExecutor.execute(() -> {
             try {
@@ -304,8 +491,13 @@ public class BallWebSocketHub {
         if (state == null) {
             return;
         }
+        boolean becameEmpty;
         synchronized (state.lock) {
-            state.subscribers.remove(client);
+            boolean removed = state.subscribers.remove(client);
+            becameEmpty = removed && state.subscribers.isEmpty();
+        }
+        if (becameEmpty && eventRelay.isEnabled()) {
+            eventRelay.publishPresence(client.matchId, 0);
         }
     }
 
@@ -390,6 +582,8 @@ public class BallWebSocketHub {
         final Object lock = new Object();
         final Set<ClientSession> subscribers = ConcurrentHashMap.newKeySet();
         int lastPublishedSeq = -1;
+        final AtomicBoolean catchUpScheduled = new AtomicBoolean(false);
+        final AtomicBoolean catchUpRequestedAgain = new AtomicBoolean(false);
     }
 
     private static final class ClientSession {

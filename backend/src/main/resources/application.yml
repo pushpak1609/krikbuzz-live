@@ -89,3 +89,10 @@ app:
     max-concurrent-sends: ${PUSH_MAX_CONCURRENT_SENDS:8}
     http-timeout-ms: ${PUSH_HTTP_TIMEOUT_MS:5000}
     page-size: ${PUSH_PAGE_SIZE:100}
+  redis:
+    url: ${REDIS_URL:}
+    channel-prefix: ${REDIS_CHANNEL_PREFIX:krikbuzz}
+    instance-id: ${INSTANCE_ID:}
+    reconnect-interval-ms: ${REDIS_RECONNECT_INTERVAL_MS:2000}
+    presence-ttl-seconds: ${REDIS_PRESENCE_TTL_SECONDS:15}
+    presence-heartbeat-ms: ${REDIS_PRESENCE_HEARTBEAT_MS:5000}

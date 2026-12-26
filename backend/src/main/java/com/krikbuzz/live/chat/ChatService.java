@@ -49,6 +49,21 @@ public class ChatService {
         this.chatWebSocketHub = chatWebSocketHub;
         this.transactionTemplate = transactionTemplate;
         this.properties = properties;
+
+        this.chatWebSocketHub.setCatchUpProvider(new ChatWebSocketHub.ChatCatchUpProvider() {
+            @Override
+            public long findMaxMessageId(String matchId) {
+                return chatMessageRepository.findMaxIdByMatchId(matchId);
+            }
+
+            @Override
+            public List<ChatMessageResponse> findMessagesAfter(String matchId, long afterId) {
+                return chatMessageRepository.findByMatchIdAndIdGreaterThanOrderByIdAsc(matchId, afterId)
+                        .stream()
+                        .map(ChatMessageResponse::from)
+                        .toList();
+            }
+        });
     }
 
     @Transactional(readOnly = true)

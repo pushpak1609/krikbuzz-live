@@ -10,13 +10,33 @@
  *
  * Usage:
  *   node scripts/ws-load-test.mjs [--clients=50] [--duration-ms=15000] [--host=localhost:8080] [--matchId=demo] [--reconnect-sample=5]
+ *   node scripts/ws-load-test.mjs --host=localhost:8081,localhost:8082 --clients=50 --reconnect-sample=10
  */
+
+function parseHostEntry(raw) {
+  let protocol = 'ws';
+  let httpProtocol = 'http';
+  let host = raw.trim();
+  const schemeMatch = host.match(/^(wss|ws|https|http):\/\/(.+)$/i);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    host = schemeMatch[2].replace(/\/+$/, '');
+    if (scheme === 'wss' || scheme === 'https') {
+      protocol = 'wss';
+      httpProtocol = 'https';
+    }
+  } else {
+    host = host.replace(/\/+$/, '');
+  }
+  return { host, protocol, httpProtocol };
+}
 
 function parseArgs(argv) {
   const args = {
     clients: 50,
     durationMs: 15000,
     host: 'localhost:8080',
+    hosts: [],
     matchId: 'demo',
     protocol: 'ws',
     httpProtocol: 'http',
@@ -33,7 +53,7 @@ function parseArgs(argv) {
     const val = eq === -1 ? 'true' : raw.slice(eq + 1);
     if (key === 'clients') args.clients = Number(val);
     else if (key === 'duration-ms') args.durationMs = Number(val);
-    else if (key === 'host') args.host = val;
+    else if (key === 'host' || key === 'hosts') args.host = val;
     else if (key === 'matchId') args.matchId = val;
     else if (key === 'since') args.since = Number(val);
     else if (key === 'reconnect-sample') args.reconnectSample = Number(val);
@@ -45,21 +65,17 @@ function parseArgs(argv) {
     }
   }
 
-  // Allow passing full URLs such as --host=wss://example.com
-  const schemeMatch = args.host.match(/^(wss|ws|https|http):\/\/(.+)$/i);
-  if (schemeMatch) {
-    const scheme = schemeMatch[1].toLowerCase();
-    args.host = schemeMatch[2].replace(/\/+$/, '');
-    if (scheme === 'wss' || scheme === 'https') {
-      args.protocol = 'wss';
-      args.httpProtocol = 'https';
-    } else {
-      args.protocol = 'ws';
-      args.httpProtocol = 'http';
+  const rawHosts = args.host.split(',').map((h) => h.trim()).filter(Boolean);
+  args.hosts = rawHosts.map((h) => {
+    const parsed = parseHostEntry(h);
+    if (args.protocol === 'wss' && parsed.protocol === 'ws' && !/^(ws|http):\/\//i.test(h)) {
+      return { host: parsed.host, protocol: 'wss', httpProtocol: 'https' };
     }
-  } else {
-    args.host = args.host.replace(/\/+$/, '');
-  }
+    return parsed;
+  });
+  args.host = args.hosts[0].host;
+  args.protocol = args.hosts[0].protocol;
+  args.httpProtocol = args.hosts[0].httpProtocol;
 
   return args;
 }
@@ -190,6 +206,10 @@ function connectClient(id, url, state, shouldClose) {
         state.parseErrors++;
         return;
       }
+      if (msg?.type === 'commentary' || msg?.type === 'innings_summary') {
+        state.liveUpdates++;
+        return;
+      }
       if (msg?.type !== 'ball' || !Number.isInteger(msg.seq)) {
         state.unexpectedMessages++;
         return;
@@ -245,11 +265,15 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const clockSync = await measureClockOffset(args);
   const startSince = args.since !== null ? args.since : await fetchCurrentLastSeq(args);
-  const wsUrl = (since) =>
-    `${args.protocol}://${args.host}/ws?matchId=${encodeURIComponent(args.matchId)}&since=${encodeURIComponent(String(since))}`;
+  const wsUrl = (target, since) =>
+    `${target.protocol}://${target.host}/ws?matchId=${encodeURIComponent(args.matchId)}&since=${encodeURIComponent(String(since))}`;
 
   console.log(`Krikbuzz Live WebSocket load test`);
-  console.log(`  Target:           ${wsUrl(startSince)}`);
+  if (args.hosts.length === 1) {
+    console.log(`  Target:           ${wsUrl(args.hosts[0], startSince)}`);
+  } else {
+    console.log(`  Targets:          ${args.hosts.map((h) => wsUrl(h, startSince)).join(' , ')}`);
+  }
   console.log(`  Clients:          ${args.clients}`);
   console.log(`  Duration:         ${args.durationMs}ms`);
   console.log(`  Start since seq:  ${startSince}`);
@@ -267,27 +291,32 @@ async function main() {
   }
 
   let closing = false;
-  const states = Array.from({ length: args.clients }, (_, i) => ({
-    id: i,
-    socket: null,
-    connected: false,
-    connectError: null,
-    runtimeErrors: 0,
-    parseErrors: 0,
-    unexpectedMessages: 0,
-    seen: new Set(),
-    lastSeq: null,
-    messages: 0,
-    duplicates: 0,
-    outOfOrder: 0,
-    delaysMs: [],
-    delaysBySeq: new Map(),
-    arrivalsBySeq: new Map(),
-    reconnects: 0,
-  }));
+  const states = Array.from({ length: args.clients }, (_, i) => {
+    const target = args.hosts[i % args.hosts.length];
+    return {
+      id: i,
+      target,
+      socket: null,
+      connected: false,
+      connectError: null,
+      runtimeErrors: 0,
+      parseErrors: 0,
+      unexpectedMessages: 0,
+      liveUpdates: 0,
+      seen: new Set(),
+      lastSeq: null,
+      messages: 0,
+      duplicates: 0,
+      outOfOrder: 0,
+      delaysMs: [],
+      delaysBySeq: new Map(),
+      arrivalsBySeq: new Map(),
+      reconnects: 0,
+    };
+  });
 
   const connectResults = await Promise.all(
-    states.map((state) => connectClient(state.id, wsUrl(startSince), state, () => closing)),
+    states.map((state) => connectClient(state.id, wsUrl(state.target, startSince), state, () => closing)),
   );
   const connectedCount = connectResults.filter(Boolean).length;
   const failedCount = args.clients - connectedCount;
@@ -308,7 +337,7 @@ async function main() {
           await new Promise((r) => setTimeout(r, 250));
           if (closing) return;
           state.reconnects++;
-          await connectClient(state.id, wsUrl(resumeSince), state, () => closing);
+          await connectClient(state.id, wsUrl(state.target, resumeSince), state, () => closing);
         }),
       );
     }, midDelay);
@@ -417,6 +446,14 @@ async function main() {
 
   console.log('\n=== Results ===');
   console.log(`  Clients connected:   ${connectedCount}/${args.clients} (failed: ${failedCount})`);
+  if (args.hosts.length > 1) {
+    for (const h of args.hosts) {
+      const hostStates = states.filter((s) => s.target.host === h.host);
+      const hostConnected = hostStates.filter((s) => s.connected).length;
+      const hostMsgs = hostStates.reduce((acc, s) => acc + s.messages, 0);
+      console.log(`    ${h.host}: ${hostConnected}/${hostStates.length} connected, ${hostMsgs} msgs`);
+    }
+  }
   console.log(`  Unique balls seen:   ${sortedExpectedSeqs.length} (${sortedExpectedSeqs.length > 0 ? `${sortedExpectedSeqs[0]}..${sortedExpectedSeqs[sortedExpectedSeqs.length - 1]}` : 'none'})`);
   console.log(`  Global seq gaps:     ${globalRangeGaps}`);
   console.log(`  Total msgs received: ${totalMessages}`);

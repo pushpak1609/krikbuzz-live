@@ -170,7 +170,7 @@ public class CommentaryUpgradeService {
             clearPending(matchId);
             return 0;
         }
-        if (webSocketHub.getActiveSessionCount(matchId) <= 0) {
+        if (!hasActiveViewers(matchId)) {
             clearPending(matchId);
             return 0;
         }
@@ -315,8 +315,12 @@ public class CommentaryUpgradeService {
     private boolean shouldQueue(String matchId) {
         return properties.commentary().enabled()
                 && geminiClient.isConfigured()
-                && webSocketHub.getActiveSessionCount(matchId) > 0
+                && hasActiveViewers(matchId)
                 && !callBudget.isDailyLimitReached();
+    }
+
+    private boolean hasActiveViewers(String matchId) {
+        return webSocketHub.getActiveSessionCount(matchId) > 0 || webSocketHub.hasRemoteViewers(matchId);
     }
 
     private boolean hasPending(String matchId) {

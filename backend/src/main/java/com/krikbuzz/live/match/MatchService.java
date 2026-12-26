@@ -44,6 +44,11 @@ public class MatchService {
         return new BallsResponse(balls);
     }
 
+    @Transactional(readOnly = true)
+    public int getLatestSeq(String matchId) {
+        return ballRepository.findMaxSeqByMatchId(matchId);
+    }
+
     private MatchSummaryResponse toSummary(Match match) {
         List<Ball> cycleBalls = ballRepository.findByMatchIdAndCycleOrderBySeqAsc(
                 match.getId(),

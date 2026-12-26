@@ -37,11 +37,12 @@ Use this fan account on the live demo (or create your own account via Sign up):
 | PWA & offline last scoreboard | Done | Manifest, PNG/SVG icons, build-versioned service worker (replaces old caches on deploy), `"Offline, last updated"` label; never caches login, chat, or predictions |
 | Voice "Ask the match" | Done | Mic button using the browser Web Speech API that fills the question box; hidden if unsupported and handles denied permission |
 | Wicket Web Push alerts | Done | Opt-in/unsubscribe UI (handles denied/unsupported), `V5__push_subscriptions.sql`, pure-JDK RFC 8291/8292 (zero extra deps), real push endpoint allowlist, async sends, dead-subscription cleanup, max 1 alert/min/device |
+| Multi-instance WebSocket hub (Redis pub/sub, local demo) | Done | Opt-in via `REDIS_URL` (unchanged without it); single simulator instance; relays balls, commentary, summaries & chat with gap/reconnect DB catch-up and zero duplicates; `docker compose --profile scale` |
 
 ## Stack
 
 - **Database:** PostgreSQL 17 (Docker Compose locally; Supabase session pooler in production)
-- **Backend:** Spring Boot 4.2.1, Java 25, Maven Wrapper, Flyway (`V1`–`V5`), Spring Data JPA, Spring WebSocket
+- **Backend:** Spring Boot 4.2.1, Java 25, Maven Wrapper, Flyway (`V1`–`V5`), Spring Data JPA, Spring WebSocket, optional Lettuce Redis pub/sub (`REDIS_URL`)
 - **Frontend:** Vite, React 19, TypeScript, Tailwind CSS 4
 - **Optional AI:** Gemini API (`gemini-3.5-flash-lite`) with strict numeric grounding and offline fallbacks
 
@@ -103,6 +104,23 @@ docker run --rm --memory=512m -p 8080:8080 --env-file .env -e DB_URL=jdbc:postgr
 
 For Render free (512 MB, Docker) with Supabase Postgres, use the Supabase **session pooler** URL (port `5432`, IPv4-compatible) with `?sslmode=require` and set `DB_SSLMODE=require`.
 
+### 6. Optional Local Multi-Instance Demo (Redis Pub/Sub)
+
+The live deployment remains single-instance (no `REDIS_URL`). To test two 512 MB backend instances sharing WebSocket events locally via Redis pub/sub (`app-1` on `:8081` with the simulator enabled, `app-2` on `:8082` with `SIMULATOR_ENABLED=false`):
+
+```powershell
+# Start Postgres, Redis, app-1 (:8081), and app-2 (:8082)
+docker compose --profile scale up -d --build
+
+# Run the 50-client WebSocket load test split 25/25 across both instances
+node scripts/ws-load-test.mjs --host=localhost:8081,localhost:8082 --clients=50 --duration-ms=20000 --reconnect-sample=10
+
+# Stop the scale demo containers (keeps postgres running if started separately)
+docker compose --profile scale stop app-1 app-2 redis
+```
+
+Without `REDIS_URL` set, `NoOpWsEventRelay` is active and single-instance behavior is completely unchanged. When `REDIS_URL` is set, `RedisWsEventRelay` relays balls, AI commentary upgrades, innings summaries, viewer presence, and fan chat across separate Redis channels (`match-events` and `chat-events`), handles Redis outages gracefully (fail-fast publish, local fan-out continues), and catches up missed balls, chat, and summaries from PostgreSQL on gaps or reconnect with zero duplicates.
+
 ## Running Tests & Builds
 
 ```powershell
@@ -114,8 +132,9 @@ cd backend
 cd ..\frontend
 npm run build
 
-# Optional: 50-client WebSocket load test against a running backend
+# Optional: 50-client WebSocket load test against a running backend (or comma-separated instances)
 node scripts/ws-load-test.mjs
+node scripts/ws-load-test.mjs --host=localhost:8081,localhost:8082 --clients=50 --reconnect-sample=10
 ```
 
 ## API & WebSocket Summary
@@ -177,6 +196,8 @@ Key variables (full template in [.env.example](.env.example)):
 | `AI_SUMMARY_ENABLED` | `true` | Enable innings summary generation & backfill |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | *(optional)*, *(optional)*, `mailto:noreply@krikbuzz.live` | P-256 VAPID keys (base64url raw 65B pub / 32B priv) for Web Push wicket alerts |
 | `PUSH_ENABLED`, `PUSH_MIN_INTERVAL_SECONDS`, `PUSH_MAX_SUBSCRIPTIONS`, `PUSH_MAX_CONCURRENT_SENDS`, `PUSH_HTTP_TIMEOUT_MS` | `true`, `60`, `5000`, `8`, `5000` | Web Push cooldown (1/min/device), row cap, and 512 MB concurrency bounds |
+| `REDIS_URL`, `REDIS_CHANNEL_PREFIX`, `INSTANCE_ID` | *(blank = off)*, `krikbuzz`, *(random UUID)* | Optional Redis pub/sub relay for local multi-instance demo (leave blank for single-instance mode) |
+| `REDIS_RECONNECT_INTERVAL_MS`, `REDIS_PRESENCE_TTL_SECONDS`, `REDIS_PRESENCE_HEARTBEAT_MS` | `2000`, `15`, `5000` | Redis reconnect retry interval and cross-instance viewer presence heartbeat/TTL |
 
 ## Honest AI Usage Log
 

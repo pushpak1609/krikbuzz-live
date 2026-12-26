@@ -208,9 +208,33 @@ Gemini is treated strictly as an **untrusted wording/classification layer**, nev
 
 ---
 
-## 5. Key Trade-offs
+## 5. Multi-Instance WebSocket Relay (Optional, Local Demo Only)
 
-- **In-memory WebSocket hubs over Redis/Kafka:** Keeps deployment zero-dependency and inside 512 MB RAM with ~25–55 ms p95 fan-out at 50 clients. Trade-off: single-instance only.
+The production Render deployment runs as a single container without `REDIS_URL`. For local horizontal fan-out testing (`docker compose --profile scale up -d --build`), setting `REDIS_URL` switches `WsEventRelay` from `NoOpWsEventRelay` to `RedisWsEventRelay` (direct Lettuce `lettuce-core` dependency — zero Spring Data Redis auto-configuration side effects when `REDIS_URL` is unset).
+
+```mermaid
+flowchart LR
+    C1["Clients (25 WS)"] <--> A1["app-1 (:8081)\nSIMULATOR_ENABLED=true\nINSTANCE_ID=app-1"]
+    C2["Clients (25 WS)"] <--> A2["app-2 (:8082)\nSIMULATOR_ENABLED=false\nINSTANCE_ID=app-2"]
+    A1 <-->|"publish/subscribe\nmatch-events & chat-events"| R[("Redis 7 (ephemeral pub/sub)")]
+    A2 <-->|"publish/subscribe\nmatch-events & chat-events"| R
+    A1 -->|"authoritative writes & catch-up"| PG[("PostgreSQL 17")]
+    A2 -->|"chat/pred writes & catch-up"| PG
+```
+
+Key design details:
+- **Single simulator owner:** Only `app-1` runs `BallSimulatorScheduler` (`SIMULATOR_ENABLED=true`). `app-2` sets `SIMULATOR_ENABLED=false` so ticks are never duplicated.
+- **Channel isolation & self-echo filtering:** Separate Redis pub/sub channels (`<prefix>:match-events` for `ball`, `commentary`, `innings_summary`, and `presence`; `<prefix>:chat-events` for `chat`) are consumed on dedicated single-thread FIFO executors so chat bursts never stall or reorder ball frames. Every envelope includes `sourceInstanceId` so the publishing instance ignores its own echo after delivering locally first.
+- **Remote viewer presence:** Instances publish lightweight viewer presence heartbeats (on 0↔1 transitions and every 5s while viewers exist, expiring after 15s TTL) so `app-1` still runs viewer-gated AI commentary and innings summaries even if all viewers are connected to `app-2`.
+- **Gap/outage resilience:** Lettuce uses `autoReconnect(true)` with `DisconnectedBehavior.REJECT_COMMANDS` so Redis outages never block commits, simulator ticks, or local WebSocket delivery. On a detected ball sequence gap (`seq > lastPublishedSeq + 1`) or after Redis reconnects, instances re-subscribe idempotently and catch up missed balls, chat messages (overlap window + bounded 500-ID dedup set), and recent innings summaries directly from PostgreSQL with zero gaps and zero duplicates.
+- **Verified locally (50 clients split 25/25 across `:8081` & `:8082`, 10 mid-run reconnects):** `50/50` connected, `400` messages (`27133..27140`), `0` gaps, `0` missed, `0` duplicates, `0` out-of-order, steady-state delay `avg=20.5ms p95=26.0ms`, cross-instance fan-out spread `avg=7.5ms max=17.0ms`. Stopping and restarting Redis mid-stream kept `app-1` live and caught `app-2` up on all missed balls (`27152..27162`) and chat (`[1, 2, 3, 4]`) with `0` gaps and `0` duplicates. Both containers stayed around `~310–317 MiB / 512 MiB` RAM (Redis `~5.3 MiB`).
+
+---
+
+## 6. Key Trade-offs
+
+- **In-memory WebSocket hubs by default, opt-in Redis pub/sub for multi-instance demo:** Keeps the single-container Render deployment zero-dependency and inside 512 MB RAM while enabling `REDIS_URL`-gated horizontal fan-out across 2+ instances locally with zero code changes to clients.
+- **Direct `lettuce-core` over `spring-boot-starter-data-redis`:** Avoids Spring Boot Redis auto-configuration and health checks attempting to connect to `localhost:6379` when `REDIS_URL` is unset, keeping single-instance behavior completely unchanged.
 - **Debounced REST scoreboard refresh on live balls vs pushing full scoreboard every frame:** Keeps `/ws` ball frames tiny, replayable, and decoupled from scoreboard schema evolution. Trade-off: adds one `GET /api/matches` call per connected viewer per delivery.
 - **Single-JVM `MatchLockRegistry` + PostgreSQL `FOR UPDATE`:** Eliminates over-lock races cleanly with zero distributed lock infrastructure. Trade-off: locks contend if multiple app instances run without moving coordination purely into SQL.
 - **Retain last 5 cycles of balls:** Prevents runaway storage growth on a 500 MB database while keeping recent cycles queryable. Trade-off: old cycle ball-by-ball history is pruned (while `innings_summaries`, `predictions`, and `chat_messages` remain).
@@ -220,7 +244,7 @@ Gemini is treated strictly as an **untrusted wording/classification layer**, nev
 
 ---
 
-## 6. What Breaks First at 100,000 Concurrent Fans
+## 7. What Breaks First at 100,000 Concurrent Fans
 
 Listed in the order they would fail on the current deployment:
 

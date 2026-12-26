@@ -2,10 +2,13 @@ package com.krikbuzz.live.chat;
 
 import com.krikbuzz.live.chat.ChatDtos.ChatMessageResponse;
 import com.krikbuzz.live.chat.ChatDtos.ChatWsMessage;
+import com.krikbuzz.live.redis.NoOpWsEventRelay;
+import com.krikbuzz.live.redis.WsEventRelay;
 import com.krikbuzz.live.ws.AppWebSocketProperties;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -17,7 +20,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -33,17 +39,48 @@ public class ChatWebSocketHub {
 
     private static final Logger log = LoggerFactory.getLogger(ChatWebSocketHub.class);
     private static final int DRAIN_BATCH_SIZE = 16;
+    private static final int MAX_SEEN_IDS_PER_MATCH = 500;
+    private static final long CATCH_UP_OVERLAP_IDS = 50L;
 
     private final ObjectMapper objectMapper;
     private final AppWebSocketProperties properties;
+    private final WsEventRelay eventRelay;
 
     private final ConcurrentHashMap<String, Set<ChatClient>> matchSubscribers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ChatMatchState> matchStates = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ChatClient> clientsById = new ConcurrentHashMap<>();
     private final ExecutorService sendExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    private volatile ChatCatchUpProvider catchUpProvider;
 
     public ChatWebSocketHub(ObjectMapper objectMapper, AppWebSocketProperties properties) {
+        this(objectMapper, properties, NoOpWsEventRelay.INSTANCE);
+    }
+
+    @Autowired
+    public ChatWebSocketHub(
+            ObjectMapper objectMapper,
+            AppWebSocketProperties properties,
+            WsEventRelay eventRelay
+    ) {
         this.objectMapper = objectMapper;
         this.properties = properties;
+        this.eventRelay = eventRelay == null ? NoOpWsEventRelay.INSTANCE : eventRelay;
+
+        this.eventRelay.registerChatListener(new WsEventRelay.ChatEventListener() {
+            @Override
+            public void onRemoteChatMessage(ChatMessageResponse message) {
+                publishChatMessageLocal(message);
+            }
+
+            @Override
+            public void onRelayReconnected() {
+                catchUpAllSubscribedMatches();
+            }
+        });
+    }
+
+    public void setCatchUpProvider(ChatCatchUpProvider catchUpProvider) {
+        this.catchUpProvider = catchUpProvider;
     }
 
     public void register(WebSocketSession rawSession, String matchId) {
@@ -58,9 +95,31 @@ public class ChatWebSocketHub {
         );
         clientsById.put(client.id, client);
         matchSubscribers.computeIfAbsent(matchId, ignored -> ConcurrentHashMap.newKeySet()).add(client);
+
+        if (eventRelay.isEnabled()) {
+            anchorBaselineIfNeeded(matchId);
+        }
     }
 
     public void publishChatMessage(ChatMessageResponse message) {
+        publishChatMessageLocal(message);
+        eventRelay.publishChatMessage(message);
+    }
+
+    public void publishChatMessageLocal(ChatMessageResponse message) {
+        if (message == null || message.matchId() == null) {
+            return;
+        }
+        if (eventRelay.isEnabled() && message.id() != null) {
+            ChatMatchState state = matchStates.computeIfAbsent(message.matchId(), ignored -> new ChatMatchState());
+            synchronized (state.lock) {
+                if (state.seenIds.contains(message.id())) {
+                    return;
+                }
+                state.recordSeen(message.id());
+            }
+        }
+
         Set<ChatClient> subscribers = matchSubscribers.get(message.matchId());
         if (subscribers == null || subscribers.isEmpty()) {
             return;
@@ -87,6 +146,86 @@ public class ChatWebSocketHub {
                 evictAndClose(client, CloseStatus.POLICY_VIOLATION, "Chat consumer queue limit exceeded");
             }
         }
+    }
+
+    private void anchorBaselineIfNeeded(String matchId) {
+        ChatCatchUpProvider provider = this.catchUpProvider;
+        if (provider == null) {
+            return;
+        }
+        ChatMatchState state = matchStates.computeIfAbsent(matchId, ignored -> new ChatMatchState());
+        synchronized (state.lock) {
+            if (state.baselineAnchored) {
+                return;
+            }
+            state.baselineAnchored = true;
+        }
+        sendExecutor.execute(() -> {
+            try {
+                long maxId = provider.findMaxMessageId(matchId);
+                synchronized (state.lock) {
+                    if (maxId > state.baselineId) {
+                        state.baselineId = maxId;
+                    }
+                    if (maxId > state.lastId) {
+                        state.lastId = maxId;
+                    }
+                }
+            } catch (Exception ex) {
+                synchronized (state.lock) {
+                    state.baselineAnchored = false;
+                }
+                log.debug("Failed to anchor chat baseline for match '{}': {}", matchId, ex.getMessage());
+            }
+        });
+    }
+
+    private void catchUpAllSubscribedMatches() {
+        ChatCatchUpProvider provider = this.catchUpProvider;
+        if (provider == null) {
+            return;
+        }
+        for (Map.Entry<String, Set<ChatClient>> entry : matchSubscribers.entrySet()) {
+            if (entry.getValue().isEmpty()) {
+                continue;
+            }
+            String matchId = entry.getKey();
+            sendExecutor.execute(() -> catchUpMatch(matchId, provider));
+        }
+    }
+
+    private void catchUpMatch(String matchId, ChatCatchUpProvider provider) {
+        ChatMatchState state = matchStates.computeIfAbsent(matchId, ignored -> new ChatMatchState());
+        if (!state.catchUpRunning.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            long afterId;
+            synchronized (state.lock) {
+                if (!state.baselineAnchored) {
+                    long maxId = provider.findMaxMessageId(matchId);
+                    state.baselineAnchored = true;
+                    state.baselineId = maxId;
+                    state.lastId = Math.max(state.lastId, maxId);
+                    return;
+                }
+                afterId = Math.max(state.baselineId, Math.max(0L, state.lastId - CATCH_UP_OVERLAP_IDS));
+            }
+            List<ChatMessageResponse> missed = provider.findMessagesAfter(matchId, afterId);
+            for (ChatMessageResponse msg : missed) {
+                publishChatMessageLocal(msg);
+            }
+        } catch (Exception ex) {
+            log.warn("Failed to catch up missed chat messages for match '{}': {}", matchId, ex.getMessage());
+        } finally {
+            state.catchUpRunning.set(false);
+        }
+    }
+
+    public interface ChatCatchUpProvider {
+        long findMaxMessageId(String matchId);
+
+        List<ChatMessageResponse> findMessagesAfter(String matchId, long afterId);
     }
 
     public void removeSession(String sessionId, CloseStatus status) {
@@ -194,6 +333,31 @@ public class ChatWebSocketHub {
     }
 
     private record QueuedFrame(TextMessage frame, int byteSize) {
+    }
+
+    private static final class ChatMatchState {
+        final Object lock = new Object();
+        final AtomicBoolean catchUpRunning = new AtomicBoolean(false);
+        final LinkedHashSet<Long> seenIds = new LinkedHashSet<>();
+        boolean baselineAnchored = false;
+        long baselineId = 0L;
+        long lastId = 0L;
+
+        void recordSeen(long id) {
+            seenIds.add(id);
+            if (id > lastId) {
+                lastId = id;
+            }
+            while (seenIds.size() > MAX_SEEN_IDS_PER_MATCH) {
+                Iterator<Long> it = seenIds.iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                } else {
+                    break;
+                }
+            }
+        }
     }
 
     private static final class ChatClient {

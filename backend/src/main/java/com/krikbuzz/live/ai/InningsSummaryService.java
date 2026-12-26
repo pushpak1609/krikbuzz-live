@@ -10,10 +10,13 @@ import com.krikbuzz.live.match.Match;
 import com.krikbuzz.live.match.MatchDtos.ScoreboardResponse;
 import com.krikbuzz.live.match.MatchNotFoundException;
 import com.krikbuzz.live.match.MatchRepository;
+import com.krikbuzz.live.redis.NoOpWsEventRelay;
+import com.krikbuzz.live.redis.WsEventRelay;
 import com.krikbuzz.live.ws.BallWebSocketHub;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -21,9 +24,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -77,7 +82,10 @@ public class InningsSummaryService {
     private final BallWebSocketHub webSocketHub;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
+    private final WsEventRelay eventRelay;
     private final ConcurrentHashMap<SummaryKey, KeyLock> generationLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Set<Long>> knownSummaryIdsByMatch = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Boolean> summaryBaselineSeeded = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     public InningsSummaryService(
@@ -91,6 +99,23 @@ public class InningsSummaryService {
             TransactionTemplate transactionTemplate,
             ObjectMapper objectMapper
     ) {
+        this(properties, matchRepository, ballRepository, summaryRepository, statsService,
+                geminiClient, webSocketHub, transactionTemplate, objectMapper, NoOpWsEventRelay.INSTANCE);
+    }
+
+    @Autowired
+    public InningsSummaryService(
+            AppAiProperties properties,
+            MatchRepository matchRepository,
+            BallRepository ballRepository,
+            InningsSummaryRepository summaryRepository,
+            MatchStatsService statsService,
+            GeminiTextClient geminiClient,
+            BallWebSocketHub webSocketHub,
+            TransactionTemplate transactionTemplate,
+            ObjectMapper objectMapper,
+            WsEventRelay eventRelay
+    ) {
         this.properties = properties;
         this.matchRepository = matchRepository;
         this.ballRepository = ballRepository;
@@ -100,6 +125,21 @@ public class InningsSummaryService {
         this.webSocketHub = webSocketHub;
         this.transactionTemplate = transactionTemplate;
         this.objectMapper = objectMapper;
+        this.eventRelay = eventRelay == null ? NoOpWsEventRelay.INSTANCE : eventRelay;
+
+        this.eventRelay.registerSummaryListener(new WsEventRelay.SummaryReconnectListener() {
+            @Override
+            public void onRemoteInningsSummarySeen(String matchId, InningsSummaryDto summary) {
+                if (summary != null && summary.id() != null) {
+                    recordKnownSummaryId(matchId, summary.id());
+                }
+            }
+
+            @Override
+            public void onRelayReconnected() {
+                catchUpMissedSummaries();
+            }
+        });
     }
 
     public InningsSummariesResponse getSummaries(String matchId, Integer cycle) {
@@ -131,9 +171,21 @@ public class InningsSummaryService {
         for (Match match : matchRepository.findAllByOrderByIdAsc()) {
             try {
                 ensureMissingSummaries(match, null);
+                seedSummaryBaseline(match.getId());
             } catch (Exception ex) {
                 log.warn("Startup innings summary backfill failed for match='{}': {}",
                         match.getId(), ex.getMessage());
+            }
+        }
+    }
+
+    private void seedSummaryBaseline(String matchId) {
+        if (Boolean.TRUE.equals(summaryBaselineSeeded.putIfAbsent(matchId, Boolean.TRUE))) {
+            return;
+        }
+        for (InningsSummary entity : summaryRepository.findTop2ByMatchIdOrderByCycleDescInningsDesc(matchId)) {
+            if (entity.getId() != null) {
+                recordKnownSummaryId(matchId, entity.getId());
             }
         }
     }
@@ -232,7 +284,8 @@ public class InningsSummaryService {
         List<String> highlights = facts.templateHighlights();
         String source = "TEMPLATE";
 
-        boolean hasViewers = webSocketHub.getActiveSessionCount(matchId) > 0;
+        boolean hasViewers = webSocketHub.getActiveSessionCount(matchId) > 0
+                || webSocketHub.hasRemoteViewers(matchId);
         if (hasViewers && geminiClient.isConfigured()) {
             GeneratedSummary ai = tryGenerateWithGemini(matchId, cycle, innings, facts);
             if (ai != null) {
@@ -271,8 +324,40 @@ public class InningsSummaryService {
             return null;
         }
         InningsSummaryDto dto = InningsSummaryDto.from(saved);
+        if (dto.id() != null) {
+            recordKnownSummaryId(matchId, dto.id());
+        }
+        summaryBaselineSeeded.put(matchId, Boolean.TRUE);
         webSocketHub.publishInningsSummary(matchId, dto);
         return dto;
+    }
+
+    private void recordKnownSummaryId(String matchId, Long id) {
+        knownSummaryIdsByMatch.computeIfAbsent(matchId, ignored -> ConcurrentHashMap.newKeySet()).add(id);
+    }
+
+    private void catchUpMissedSummaries() {
+        for (String matchId : webSocketHub.getActiveMatchesWithCounts().keySet()) {
+            try {
+                List<InningsSummary> latest =
+                        summaryRepository.findTop2ByMatchIdOrderByCycleDescInningsDesc(matchId);
+                List<InningsSummary> toPublish = new ArrayList<>(latest);
+                Collections.reverse(toPublish);
+                Set<Long> known = knownSummaryIdsByMatch.computeIfAbsent(
+                        matchId, ignored -> ConcurrentHashMap.newKeySet());
+                for (InningsSummary entity : toPublish) {
+                    if (entity.getId() != null && known.add(entity.getId())) {
+                        if (Boolean.TRUE.equals(summaryBaselineSeeded.get(matchId))) {
+                            webSocketHub.publishInningsSummaryLocal(matchId, InningsSummaryDto.from(entity));
+                        }
+                    }
+                }
+                summaryBaselineSeeded.put(matchId, Boolean.TRUE);
+            } catch (Exception ex) {
+                log.warn("Failed to catch up missed innings summaries for match '{}': {}",
+                        matchId, ex.getMessage());
+            }
+        }
     }
 
     private <T> T withKeyLock(SummaryKey key, Supplier<T> action) {
