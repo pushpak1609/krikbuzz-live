@@ -23,21 +23,21 @@ Use this fan account on the live demo (or create your own account via Sign up):
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| Match centre, scoreboard & mobile UI (down to 360px) | Done | Keyboard focus, ARIA labels/tabs, `aria-live` score & error updates |
-| JWT auth & roles (`FAN` / `ADMIN`) | Done | BCrypt passwords, HS256 JWT, `POST /api/matches/{id}/simulate` is ADMIN-only |
-| Looping T20 ball simulator & cricket rules | Done | 1 ball / 2.5s, wides/no-balls/byes/leg-byes, run-outs, restart recovery |
-| Live WebSocket streaming (`/ws`) | Done | Post-commit broadcast, gap/duplicate-free replay handoff, slow-client eviction |
-| Over predictions & live leaderboard | Done | Atomic over lock (`FOR UPDATE`), async scoring (10 exact / 3 neighbouring / 0 opposite), tie-aware ranking |
-| Fan chat (`/ws/chat`) | Done | Separate socket, rate-limited (5/10s), Gemini moderation (English/Hindi/Hinglish) + local blocklist fallback |
-| Grounded AI commentary (batched) | Done | Viewer-gated 12s batches (max 12 balls), per-ball `NumberGrounder` isolation, template fallback |
-| Ask Match AI (`POST /api/matches/{id}/ask`) | Done | Rate-limited (5/60s), allowlisted DB queries, `NumberGrounder` guard, offline router fallback |
-| Innings summaries (3 highlights) | Done | Async generation + startup/read backfill, idempotent per `(cycle, innings)`, template fallback |
-| Retention pruning & single-container deploy | Done (ops live) | Retains latest `5` ball cycles to keep a 500 MB DB from filling; Render + Supabase ready |
-| Contract tests (`ApiContractTest`) | Done | Verifies status codes, JSON envelopes, field types, and `/ws` + `/ws/chat` message schemas |
-| PWA & offline last scoreboard | Done | Manifest, PNG/SVG icons, build-versioned service worker (replaces old caches on deploy), `"Offline, last updated"` label; never caches login, chat, or predictions |
-| Voice "Ask the match" | Done | Mic button using the browser Web Speech API that fills the question box; hidden if unsupported and handles denied permission |
-| Wicket Web Push alerts | Done | Opt-in/unsubscribe UI (handles denied/unsupported), `V5__push_subscriptions.sql`, pure-JDK RFC 8291/8292 (zero extra deps), real push endpoint allowlist, async sends, dead-subscription cleanup, max 1 alert/min/device |
-| Multi-instance WebSocket hub (Redis pub/sub, local demo) | Done | Opt-in via `REDIS_URL` (unchanged without it); single simulator instance; relays balls, commentary, summaries & chat with gap/reconnect DB catch-up and zero duplicates; `docker compose --profile scale` |
+| Match centre, scoreboard & mobile UI (down to 360px) | Done (live) | Over-grouped ball-by-ball feed, back-to-top button, keyboard focus, ARIA labels/tabs, `aria-live` score & error updates |
+| JWT auth & roles (`FAN` / `ADMIN`) | Done (live) | BCrypt passwords, HS256 JWT, `POST /api/matches/{id}/simulate` is ADMIN-only (`401` unauth / `403` FAN) |
+| Looping T20 ball simulator & cricket rules | Done (live) | 1 ball / 2.5s, wides/no-balls/byes/leg-byes, run-outs, restart recovery |
+| Live WebSocket streaming (`/ws`) | Done (live) | Post-commit broadcast, gap/duplicate-free replay handoff, slow-client eviction; verified with 50-client live test + reconnects (`0` missed, `0` duplicates) |
+| Over predictions & live leaderboard | Done (live) | Atomic over lock (`FOR UPDATE`), async scoring (10 exact / 3 neighbouring / 0 opposite), `409` on duplicate/locked, tie-aware ranking |
+| Fan chat (`/ws/chat`) | Done (live) | Separate socket, rate-limited (5/10s, `429` + `Retry-After`), Gemini moderation (English/Hindi/Hinglish) + local blocklist fallback (`422`, not stored) |
+| Grounded AI commentary (batched) | Done (live) | Viewer-gated 12s batches (max 12 balls), per-ball `NumberGrounder` isolation, template fallback when AI is unavailable/ungrounded |
+| Ask Match AI (`POST /api/matches/{id}/ask`) | Done (live) | Rate-limited (5/60s, `429` + `Retry-After`), allowlisted DB queries, `NumberGrounder` guard, offline router fallback |
+| Innings summaries (3 highlights) | Done (live) | Async generation + startup/read backfill, idempotent per `(cycle, innings)`, template fallback (live check observed `TEMPLATE` source) |
+| Retention pruning & single-container deploy | Done (live) | Deployed on Render + Supabase; retains latest `5` ball cycles to keep a 500 MB DB from filling |
+| Contract tests (`ApiContractTest`) | Done (test suite) | Verifies status codes, JSON envelopes, field types, and `/ws` + `/ws/chat` message schemas |
+| PWA & offline last scoreboard | Done (live) | Manifest, PNG/SVG icons, build-versioned service worker (`no-cache` headers), `"Offline, last updated"` label; never caches login, chat, or predictions |
+| Voice "Ask the match" | Done (live) | Mic button using the browser Web Speech API that fills the question box; hidden if unsupported and handles denied permission |
+| Wicket Web Push alerts | Done (live) | VAPID enabled on live server; opt-in/unsubscribe UI (handles denied/unsupported), `V5__push_subscriptions.sql`, pure-JDK RFC 8291/8292 (zero extra deps), real push endpoint allowlist, async sends, dead-subscription cleanup, max 1 alert/min/device |
+| Multi-instance WebSocket hub (Redis pub/sub) | Done (local demo only) | Opt-in via `REDIS_URL` (not enabled on live single-instance Render deploy); single simulator instance; relays balls, commentary, summaries & chat with gap/reconnect DB catch-up and zero duplicates; `docker compose --profile scale` |
 
 ## Stack
 
