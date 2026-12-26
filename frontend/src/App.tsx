@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AuthForm } from './components/AuthForm';
+import { BackToTopButton } from './components/BackToTopButton';
 import { MatchCenter } from './components/MatchCenter';
 import type { AuthResponse } from './types/auth';
 
@@ -112,9 +113,11 @@ export default function App() {
         </div>
       </header>
 
-      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-2xl px-3 py-4 sm:px-4 sm:py-6">
+      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-2xl px-3 pb-20 pt-4 sm:px-4 sm:pb-20 sm:pt-6">
         <MatchCenter auth={auth} onRequestSignIn={openAuthModal} />
       </main>
+
+      <BackToTopButton disabled={showAuthModal} />
 
       {showAuthModal && (
         <div

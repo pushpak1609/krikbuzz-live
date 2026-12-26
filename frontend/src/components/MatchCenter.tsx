@@ -25,6 +25,7 @@ import type {
 } from '../types/match';
 
 const MAX_DISPLAY_BALLS = 200;
+const DEFAULT_VISIBLE_OVERS = 2;
 const BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 15000;
 const SCOREBOARD_REFRESH_DEBOUNCE_MS = 150;
@@ -167,6 +168,42 @@ function extraLabel(ball: BallEvent): string | null {
   return `${friendly} +${ball.extras}`;
 }
 
+interface OverGroup {
+  key: string;
+  cycle: number;
+  innings: number;
+  over: number;
+  balls: BallEvent[];
+  runs: number;
+  wickets: number;
+}
+
+function groupBallsByOver(balls: BallEvent[]): OverGroup[] {
+  const byKey = new Map<string, OverGroup>();
+  for (const ball of balls) {
+    const key = `${ball.cycle}-${ball.innings}-${ball.over}`;
+    let group = byKey.get(key);
+    if (!group) {
+      group = {
+        key,
+        cycle: ball.cycle,
+        innings: ball.innings,
+        over: ball.over,
+        balls: [],
+        runs: 0,
+        wickets: 0,
+      };
+      byKey.set(key, group);
+    }
+    group.balls.push(ball);
+    group.runs += ball.runs + ball.extras;
+    if (ball.isWicket) {
+      group.wickets += 1;
+    }
+  }
+  return Array.from(byKey.values());
+}
+
 export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
   const [match, setMatch] = useState<MatchSummary | null>(null);
   const [balls, setBalls] = useState<BallEvent[]>([]);
@@ -182,8 +219,10 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
     () => typeof navigator !== 'undefined' && navigator.onLine === false,
   );
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [showAllOvers, setShowAllOvers] = useState(false);
 
   const matchIdRef = useRef<string | null>(null);
+  const ballFeedSectionRef = useRef<HTMLElement | null>(null);
   const matchRef = useRef<MatchSummary | null>(null);
   const ballsRef = useRef<BallEvent[]>([]);
   const lastUpdatedAtRef = useRef<string | null>(null);
@@ -619,6 +658,31 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
       .sort((a, b) => a.seq - b.seq);
   }, [match, balls]);
 
+  const overGroups = useMemo(() => groupBallsByOver(balls), [balls]);
+  const hasMoreOvers = overGroups.length > DEFAULT_VISIBLE_OVERS;
+  const visibleOverGroups = showAllOvers
+    ? overGroups
+    : overGroups.slice(0, DEFAULT_VISIBLE_OVERS);
+  const hiddenOverCount = Math.max(0, overGroups.length - DEFAULT_VISIBLE_OVERS);
+
+  function handleToggleOvers() {
+    if (showAllOvers) {
+      setShowAllOvers(false);
+      const section = ballFeedSectionRef.current;
+      if (section && section.getBoundingClientRect().top < 64) {
+        const prefersReducedMotion =
+          typeof window !== 'undefined' &&
+          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        section.scrollIntoView({
+          block: 'start',
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        });
+      }
+      return;
+    }
+    setShowAllOvers(true);
+  }
+
   if (loading && !match) {
     return (
       <div className="space-y-4" aria-busy="true" aria-label="Loading live scoreboard">
@@ -953,8 +1017,9 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
 
       {/* Ball-by-Ball Feed */}
       <section
+        ref={ballFeedSectionRef}
         aria-label="Ball-by-ball feed"
-        className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4 shadow-xl sm:p-6"
+        className="scroll-mt-16 rounded-2xl border border-slate-800 bg-slate-900/95 p-4 shadow-xl sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -968,7 +1033,11 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
             </span>
           </div>
           <span className="text-xs text-slate-400 tabular-nums">
-            {balls.length > 0 ? `${balls.length} balls · Last seq #${lastSeq}` : `Last seq #${lastSeq}`}
+            {balls.length > 0
+              ? hasMoreOvers && !showAllOvers
+                ? `${visibleOverGroups.length} of ${overGroups.length} overs · Last seq #${lastSeq}`
+                : `${overGroups.length} ${overGroups.length === 1 ? 'over' : 'overs'} · ${balls.length} balls · Last seq #${lastSeq}`
+              : `Last seq #${lastSeq}`}
           </span>
         </div>
 
@@ -980,64 +1049,124 @@ export function MatchCenter({ auth, onRequestSignIn }: MatchCenterProps) {
             </p>
           </div>
         ) : (
-          <ul className="mt-4 divide-y divide-slate-800/80">
-            {balls.map((ball) => {
-              const badgeStyle = deliveryBadge(ball);
-              const extra = extraLabel(ball);
-              return (
-                <li key={ball.seq} className="flex items-start gap-3 py-3 first:pt-1 last:pb-1">
-                  <div className="flex w-11 shrink-0 flex-col items-center gap-1">
-                    <span
-                      className={`inline-flex h-8 min-w-8 items-center justify-center rounded-full px-2 text-xs font-extrabold tabular-nums ${badgeStyle.className}`}
-                    >
-                      {badgeStyle.label}
-                    </span>
-                    <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
-                      {ball.overDisplay}
-                    </span>
-                  </div>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                      <span className="font-semibold text-white">{ball.bowler}</span>
-                      <span className="text-slate-500">to</span>
-                      <span className="font-semibold text-emerald-300">{ball.batter}</span>
-                      {extra && (
-                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
-                          {extra}
+          <>
+            <div id="ball-by-ball-feed-list" className="mt-4 space-y-4">
+              {visibleOverGroups.map((group) => {
+                const headingId = `over-heading-${group.key}`;
+                return (
+                  <div
+                    key={group.key}
+                    className="overflow-hidden rounded-xl border border-slate-800/90 bg-slate-950/35"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-950/75 px-3 py-2">
+                      <div className="flex min-w-0 items-baseline gap-2">
+                        <h3
+                          id={headingId}
+                          className="text-xs font-bold uppercase tracking-wider text-white sm:text-sm"
+                        >
+                          Over {group.over + 1}
+                        </h3>
+                        <span className="truncate text-[11px] text-slate-400">
+                          C{group.cycle} · Inn {group.innings}
                         </span>
-                      )}
-                      {!ball.isLegal && (
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
-                          no legal ball
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2 text-[11px] font-semibold tabular-nums">
+                        <span className="text-emerald-300">
+                          {group.runs} {group.runs === 1 ? 'run' : 'runs'}
                         </span>
-                      )}
+                        {group.wickets > 0 && (
+                          <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold text-rose-300 ring-1 ring-rose-500/30">
+                            {group.wickets} {group.wickets === 1 ? 'wkt' : 'wkts'}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
-                    <p className="mt-1 break-words text-sm leading-snug text-slate-200">
-                      {ball.commentary}
-                      {ball.aiEnhanced && (
-                        <span className="ml-1.5 inline-flex items-center rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-violet-300 ring-1 ring-violet-500/30">
-                          AI
-                        </span>
-                      )}
-                    </p>
+                    <ul aria-labelledby={headingId} className="divide-y divide-slate-800/80 px-3">
+                      {group.balls.map((ball) => {
+                        const badgeStyle = deliveryBadge(ball);
+                        const extra = extraLabel(ball);
+                        return (
+                          <li key={ball.seq} className="flex items-start gap-3 py-3">
+                            <div className="flex w-11 shrink-0 flex-col items-center gap-1">
+                              <span
+                                className={`inline-flex h-8 min-w-8 items-center justify-center rounded-full px-2 text-xs font-extrabold tabular-nums ${badgeStyle.className}`}
+                              >
+                                {badgeStyle.label}
+                              </span>
+                              <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+                                {ball.overDisplay}
+                              </span>
+                            </div>
 
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                      <span>C{ball.cycle} · Inn {ball.innings}</span>
-                      <span>seq #{ball.seq}</span>
-                      <span>Non-striker: {ball.nonStriker}</span>
-                      {ball.dismissedPlayer && (
-                        <span className="font-semibold text-rose-300">
-                          OUT: {ball.dismissedPlayer} ({ball.wicketType ?? 'WICKET'})
-                        </span>
-                      )}
-                    </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                                <span className="font-semibold text-white">{ball.bowler}</span>
+                                <span className="text-slate-500">to</span>
+                                <span className="font-semibold text-emerald-300">{ball.batter}</span>
+                                {extra && (
+                                  <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                                    {extra}
+                                  </span>
+                                )}
+                                {!ball.isLegal && (
+                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                                    no legal ball
+                                  </span>
+                                )}
+                              </div>
+
+                              <p className="mt-1 break-words text-sm leading-snug text-slate-200">
+                                {ball.commentary}
+                                {ball.aiEnhanced && (
+                                  <span className="ml-1.5 inline-flex items-center rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-violet-300 ring-1 ring-violet-500/30">
+                                    AI
+                                  </span>
+                                )}
+                              </p>
+
+                              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                                <span>seq #{ball.seq}</span>
+                                <span>Non-striker: {ball.nonStriker}</span>
+                                {ball.dismissedPlayer && (
+                                  <span className="font-semibold text-rose-300">
+                                    OUT: {ball.dismissedPlayer} ({ball.wicketType ?? 'WICKET'})
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
                   </div>
-                </li>
-              );
-            })}
-          </ul>
+                );
+              })}
+            </div>
+
+            {hasMoreOvers && (
+              <div className="mt-4 flex justify-center">
+                <button
+                  type="button"
+                  aria-expanded={showAllOvers}
+                  aria-controls="ball-by-ball-feed-list"
+                  onClick={handleToggleOvers}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-4 py-2 text-xs font-semibold text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-200 sm:w-auto sm:text-sm"
+                >
+                  {showAllOvers ? (
+                    'Show less'
+                  ) : (
+                    <>
+                      <span>Show more</span>
+                      <span className="font-normal text-slate-400">
+                        ({hiddenOverCount} older {hiddenOverCount === 1 ? 'over' : 'overs'})
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </section>
     </div>
